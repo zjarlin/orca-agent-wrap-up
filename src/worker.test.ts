@@ -221,6 +221,25 @@ test('a card learns its workspace and can be revealed', async () => {
   worker.__setAdapter(null)
 })
 
+test('the status bar counts what waits on the person', async () => {
+  const cli = fakeCli([done(), done({ orcaSessionId: 'bbbbbbbb-1111-2222-3333-444444444444', state: 'blocked' })])
+  worker.__setAdapter(cli.adapter)
+  const mock = mockHost({
+    capabilities: ['storage:own', 'agent:read', 'notifications:show', 'settings:own', 'workspace:read', 'workspace:write'],
+    results: { 'workspace.readContext': null, 'statusBar.update': { ok: true } }
+  })
+  const orca = await mountWorker(worker, { host: mock })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  await orca.request('wrapup.list', { refresh: true })
+
+  const updates = mock.callsOf('statusBar.update') as { text: string; tone: string; tooltip?: string }[]
+  const last = updates[updates.length - 1]
+  assert.equal(last.text, '收尾 2')
+  assert.equal(last.tone, 'warning', 'a blocked session is urgent, not just new')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+})
+
 test('status changes drop the card when the session goes back to work', async () => {
   const cli = fakeCli([done()])
   worker.__setAdapter(cli.adapter)

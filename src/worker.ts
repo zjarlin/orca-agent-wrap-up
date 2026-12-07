@@ -27,6 +27,11 @@ const POLL_INTERVAL_MS = 20_000
 const NOTIFY_CHARS = 900
 /** Orca refuses a notification body over 1000 characters and a title over 120. */
 const NOTIFY_TITLE_CHARS = 110
+/**
+ * Orca notifications cannot carry buttons or report a click, so the body has to say where the
+ * decision lives. This tail is appended when there is room for it.
+ */
+const NOTIFY_HINT = '\n\n续发还是归档？点状态栏「收尾」或按 ⌘⌥U 打开面板。'
 const DEBOUNCE_MS = 600
 
 export const DEFAULT_SETTINGS: WrapUpSettings = {
@@ -139,6 +144,39 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   function publish(): void {
     orca.panels.post('wrapup.changed', snapshotOf(state, settings, error, refreshedAt))
+    void paintStatusBar()
+  }
+
+  /**
+   * Keep the status-bar badge honest: a number when cards wait, a warning tone when one asks
+   * for a decision. Best effort — the item is cosmetic.
+   */
+  let statusText: string | null = null
+  async function paintStatusBar(): Promise<void> {
+    const count = state.items.length
+    const urgent = state.items.some((item) => item.signal === 'needs-person')
+    const text = count === 0 ? '收尾' : `收尾 ${count}`
+    const tone: 'neutral' | 'accent' | 'warning' = count === 0 ? 'neutral' : urgent ? 'warning' : 'accent'
+    const icon: 'check' | 'bell' = count === 0 ? 'check' : 'bell'
+    if (statusText === `${text}|${tone}`) return
+    statusText = `${text}|${tone}`
+    try {
+      await orca.host.call('statusBar.update', {
+        id: 'pending',
+        text,
+        icon,
+        tone,
+        visible: true,
+        tooltip:
+          count === 0
+            ? '没有等你决定的会话'
+            : urgent
+              ? `${count} 个会话等你决定，其中有的在等你拍板`
+              : `${count} 个会话刚结束，等你决定续发还是归档`
+      })
+    } catch {
+      // An older host, or the item is gone; the panel still shows the queue.
+    }
   }
 
   /** Reads Orca once; concurrent callers join the run in flight instead of starting another. */
@@ -290,7 +328,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const name = (live.title || '一个会话').replace(/\s+/g, ' ').trim()
         await orca.host.call('notifications.show', {
           title: `${prefix}${name}`.slice(0, NOTIFY_TITLE_CHARS),
-          body: tailFor(text, NOTIFY_CHARS)
+          body: tailFor(text, NOTIFY_CHARS - NOTIFY_HINT.length) + NOTIFY_HINT
         })
       } else {
         await orca.host.call('notifications.show', {

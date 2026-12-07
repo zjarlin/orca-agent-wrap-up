@@ -27,7 +27,9 @@
    - **归档**：只是把卡片从队列拿走，不碰会话本身；归档列表里可以「放回」。
 5. **去查看**：卡片右上角按 `workspace.list` / `agents.list` 解析出的位置，直接
    `workspace.open` + `terminal.focus` 跳到那个会话，不用自己去找是哪一栏。
-6. **持久化**：队列在插件自己的 `storage` 里，重启 Orca 仍在。
+6. **状态栏跟着变**：`0` 时是 `收尾` + 勾；有待处理时是 `收尾 N` + 铃，其中有人等你拍板时转
+   `warning` 色。点一下（或 `Mod+Alt+U`）开面板。
+7. **持久化**：队列在插件自己的 `storage` 里，重启 Orca 仍在。
 
 ## 安装
 
@@ -37,6 +39,9 @@
 # 在 Orca 里对任意 Agent 说：
 安装 Orca 插件 zjarlin/orca-agent-wrap-up
 ```
+
+它已在 Orca 的社区目录里（`zjarlin.agent-wrap-up`），也可以从 **Settings → Plugins** 的
+community marketplace 直接装。
 
 或终端：
 
