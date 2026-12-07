@@ -1,0 +1,107 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-wrap-up",
+  "name": "会话收尾（Wrap-Up）",
+  "version": "0.1.0",
+  "description": "Conversations that just finished surface as cards with the tail of the reply and one decision: continue it, or archive it. Sidebar panel plus desktop notification.",
+  "license": "MIT",
+  "repository": "https://github.com/zjarlin/orca-agent-wrap-up",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "agent-wrap-up",
+        "title": "会话收尾",
+        "icon": "check",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "commands": [
+      {
+        "id": "toggle",
+        "title": "会话收尾：打开或收起",
+        "action": "sidebar.right.toggle"
+      },
+      {
+        "id": "refresh",
+        "title": "会话收尾：重新读取会话"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "toggle",
+        "key": "Mod+Alt+U"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "pending",
+        "text": "收尾",
+        "icon": "check",
+        "tone": "neutral",
+        "tooltip": "点击查看刚结束、等你决定的会话",
+        "command": "toggle"
+      }
+    ],
+    "settings": [
+      {
+        "key": "notify",
+        "title": "新卡片桌面通知",
+        "description": "有会话刚结束时弹一条系统通知，正文是回复的开头。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "ignoreExisting",
+        "title": "忽略插件启动前已结束的会话",
+        "description": "开启后只有新结束的回合会进队列，历史会话不会一次性涌入。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "previewChars",
+        "title": "回复预览字数",
+        "description": "卡片上直接显示多少字的回复；更长的可点击「载入全文」。",
+        "type": "number",
+        "default": 700,
+        "minimum": 120,
+        "maximum": 4000
+      },
+      {
+        "key": "hiddenWorkspaces",
+        "title": "忽略的工作区",
+        "description": "按工作区名称包含匹配，多个用逗号分隔。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ]
+}
