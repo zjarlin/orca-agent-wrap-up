@@ -17,12 +17,14 @@ declare module 'node:child_process' {
     timeout?: number
     maxBuffer?: number
     windowsHide?: boolean
+    stdio?: 'pipe' | 'inherit' | 'ignore' | readonly ('pipe' | 'inherit' | 'ignore')[]
   }
   export interface ExecFileError extends Error {
     code?: number | string
     killed?: boolean
     signal?: string
   }
+  export function execFileSync(file: string, args: readonly string[], options?: ExecFileOptions): string
   export function execFile(
     file: string,
     args: readonly string[],

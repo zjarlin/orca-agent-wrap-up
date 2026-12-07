@@ -1,4 +1,6 @@
 import { assert, test } from 'orca/testing'
+import * as nodeChild from 'node:child_process'
+import * as nodeFs from 'node:fs'
 import { binaryName, formArgs, parseDecision, ensureBinary } from './nativeForm'
 
 test('the sheet gets the session, the texts and the reply file, in that order', () => {
@@ -52,14 +54,15 @@ test('a test run never compiles or opens a sheet', async () => {
   assert.ok('reason' in answer && answer.reason.includes('测试环境'), 'and it says why')
 })
 
-test('the sheet refuses to answer for a click that began elsewhere, and keeps off the pointer', { skip: process.platform !== 'darwin' }, async () => {
+test('the sheet refuses to answer for a click that began elsewhere, and keeps off the pointer', async () => {
+  if (process.platform !== 'darwin') return
   // Three regressions from 2026-12-07, all provable without a display:
   // - a bare mouse-up (its press went to the editor behind the sheet) archived a card;
   // - a centred sheet was placed exactly where the person was working;
   // - an edit crashed on launch while still compiling.
   // The Swift file carries a `--selftest` for the first two; this compiles it and runs it.
-  const { execFileSync } = await import('node:child_process')
-  const { unlinkSync } = await import('node:fs')
+  const { execFileSync } = nodeChild
+  const { unlinkSync } = nodeFs
   const source = decodeURIComponent(new URL('../native/wrapup-form.swift', import.meta.url).pathname)
   const built = `${process.env.TMPDIR ?? '/tmp'}wrapup-form-probe-${process.pid}`
   try {
