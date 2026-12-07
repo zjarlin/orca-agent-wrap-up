@@ -46,5 +46,29 @@ export default defineCheck({
   },
   read_error: {
     requests: { 'wrapup.list': () => snapshot({ error: '没有找到 orca CLI' }) }
+  },
+  full_reply_and_terminal: {
+    requests: {
+      'wrapup.list': () =>
+        snapshot({
+          items: [
+            {
+              ...card,
+              workspaceId: 'ws-1',
+              terminalId: 'term-1',
+              replyFull:
+                '三条路径都验过了。\n\n- `bun run check` 全绿\n- 迁移在两种方言上都跑过\n- 打包入口照旧消费 host/sqlite\n\n要我把这次改动也补进 features/README 吗？'
+            },
+            {
+              ...card,
+              sessionId: 'cccccccc-1111-2222-3333-444444444444',
+              title: '终端里的 codex',
+              kind: 'terminal',
+              signal: 'needs-person',
+              reply: '这个目录里还有一个未提交的 probe 文件，要我删吗？'
+            }
+          ]
+        })
+    }
   }
 })
