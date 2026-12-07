@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-wrap-up",
   "name": "会话收尾（Wrap-Up）",
-  "version": "0.3.1",
-  "description": "A finished turn becomes a card carrying the whole last reply, with a decision: continue it, or archive it. Desktop notification shows how the reply ends.",
+  "version": "0.4.0",
+  "description": "A finished turn becomes a native answer sheet — the whole last reply, a box to write the follow-up, and 续发 / 归档 — plus a panel card, a status-bar count and a desktop notification.",
   "license": "MIT",
   "repository": "https://github.com/zjarlin/orca-agent-wrap-up",
   "engines": {
@@ -36,12 +36,20 @@
       {
         "id": "refresh",
         "title": "会话收尾：重新读取会话"
+      },
+      {
+        "id": "popup",
+        "title": "会话收尾：为最新一个会话弹出收尾窗口"
       }
     ],
     "keybindings": [
       {
         "command": "toggle",
         "key": "Mod+Alt+U"
+      },
+      {
+        "command": "popup",
+        "key": "Mod+Alt+Shift+U"
       }
     ],
     "statusBarItems": [
@@ -59,6 +67,13 @@
         "key": "notify",
         "title": "新卡片桌面通知",
         "description": "有会话刚结束时弹一条系统通知：正文取自回复的结尾，末尾一行告诉你「续发还是归档」在哪里点。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "popup",
+        "title": "回合结束时弹原生收尾窗口",
+        "description": "会合一结束就弹一个原生窗口：全文回复 + 续发输入框 + 归档/续发两个按钮，答完即走。只在 macOS 上可用（首次会编译窗口，约几秒），关掉就只留面板、状态栏和通知。",
         "type": "boolean",
         "default": true
       },

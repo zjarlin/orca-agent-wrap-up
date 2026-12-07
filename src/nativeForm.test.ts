@@ -1,0 +1,53 @@
+import { assert, test } from 'orca/testing'
+import { binaryName, formArgs, parseDecision, ensureBinary } from './nativeForm'
+
+test('the sheet gets the session, the texts and the reply file, in that order', () => {
+  const args = formArgs(
+    { sessionId: 'orca_session_id:abc', title: '会话收尾', hint: '刚结束', reply: 'x', allowContinue: true },
+    '/tmp/reply.txt'
+  )
+  assert.deepEqual(args, ['orca_session_id:abc', '会话收尾', '刚结束', '/tmp/reply.txt', '1'])
+})
+
+test('a terminal session is told it cannot continue', () => {
+  const args = formArgs({ sessionId: 's', title: 't', hint: 'h', reply: '', allowContinue: false }, '/tmp/r.txt')
+  assert.equal(args[args.length - 1], '0')
+})
+
+test('the decision line is read off stdout, whatever the sheet traced before it', () => {
+  const stdout = 'TRACE start\n{"sessionId":"s","decision":"continue","text":"再来一次"}\n'
+  assert.deepEqual(parseDecision(stdout), { decision: 'continue', text: '再来一次' })
+})
+
+test('archive carries no text even if the sheet put some there', () => {
+  assert.deepEqual(parseDecision('{"decision":"archive","text":"stray"}'), { decision: 'archive', text: '' })
+})
+
+test('an empty follow-up is a dismissal, not a send', () => {
+  assert.deepEqual(parseDecision('{"decision":"continue","text":"   "}'), { decision: 'dismissed', text: '' })
+})
+
+test('garbage, a crash or a truncated line never reads as a decision', () => {
+  assert.equal(parseDecision(''), null)
+  assert.equal(parseDecision('Segmentation fault'), null)
+  assert.equal(parseDecision('{"decision":"delete"}'), null)
+  assert.equal(parseDecision('{"sessionId":"s","decision":'), null)
+  assert.equal(parseDecision('[]'), null)
+})
+
+test('the cached binary is named after the source, so an edited sheet recompiles', () => {
+  const one = binaryName('print("a")')
+  assert.equal(one, binaryName('print("a")'))
+  assert.notEqual(one, binaryName('print("b")'))
+  assert.ok(/^[0-9a-f]{16}-wrapup-form$/.test(one))
+})
+
+test('a test run never compiles or opens a sheet', async () => {
+  const previous = process.env.ORCA_PLUGIN_TEST_ROOT
+  process.env.ORCA_PLUGIN_TEST_ROOT = '/tmp/some-plugin'
+  const answer = await ensureBinary(() => undefined)
+  if (previous === undefined) delete process.env.ORCA_PLUGIN_TEST_ROOT
+  else process.env.ORCA_PLUGIN_TEST_ROOT = previous
+  assert.ok(!(typeof answer === 'string'), 'no binary is produced under a test run')
+  assert.ok('reason' in answer && answer.reason.includes('测试环境'), 'and it says why')
+})

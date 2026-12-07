@@ -6,6 +6,7 @@ const SESSION = 'aaaaaaaa-1111-2222-3333-444444444444'
 
 beforeEach(() => {
   worker.__setAdapter(null)
+  worker.__setForm(null)
 })
 
 /**
@@ -273,6 +274,105 @@ test('replyDetail reads the whole last reply, not the preview', async () => {
   assert.equal(detail.text, '整段完整回复，后面还有很多字。')
   await orca.deactivate()
   worker.__setAdapter(null)
+})
+
+test('the native sheet is on by default and the setting persists', async () => {
+  const cli = fakeCli([])
+  worker.__setAdapter(cli.adapter)
+  const orca = await mountWorker(worker, { host: host() })
+  assert.equal((await orca.request('wrapup.list', {})).settings.popup, true, 'on by default: a finished turn pops the sheet')
+  const saved = await orca.request('wrapup.saveSettings', { popup: false })
+  assert.equal(saved.popup, false)
+  assert.equal((await orca.request('wrapup.list', {})).settings.popup, false)
+  await orca.deactivate()
+  worker.__setAdapter(null)
+})
+
+test('popping a card that is gone says so instead of opening a stray window', async () => {
+  const cli = fakeCli([])
+  worker.__setAdapter(cli.adapter)
+  const orca = await mountWorker(worker, { host: host() })
+  const answer = await orca.request('wrapup.popup', { sessionId: SESSION })
+  assert.equal(answer.ok, false)
+  assert.equal(answer.message, '这张卡片已经不在了')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+})
+
+test('asking for a window answers at once and leaves the card queued', async () => {
+  const cli = fakeCli([done()])
+  worker.__setAdapter(cli.adapter)
+  const orca = await mountWorker(worker, { host: host() })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  await orca.request('wrapup.list', { refresh: true })
+
+  const answer = await orca.request('wrapup.popup', { sessionId: SESSION })
+  assert.equal(answer.ok, true, 'the request returns instead of blocking on a person')
+  assert.equal(answer.message, '收尾窗口已弹出，答完即走')
+  assert.equal((await orca.request('wrapup.list', {})).items.length, 1, 'the card stays until the person decides')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+})
+
+test('answering 续发 in the sheet sends the text through `agent send`', async () => {
+  const cli = fakeCli([done()])
+  worker.__setAdapter(cli.adapter)
+  let asked: { sessionId: string; allowContinue: boolean } | null = null
+  worker.__setForm(async (input) => {
+    asked = { sessionId: input.sessionId, allowContinue: input.allowContinue }
+    return { decision: 'continue', text: '把 252 的 sshd 再核一遍' }
+  })
+  const orca = await mountWorker(worker, { host: host() })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  await orca.request('wrapup.list', { refresh: true })
+
+  assert.equal((await orca.request('wrapup.popup', { sessionId: SESSION })).ok, true)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual(asked, { sessionId: SESSION, allowContinue: true }, 'a chat session is offered 续发')
+  assert.deepEqual(cli.calls.send, { sessionId: SESSION, text: '把 252 的 sshd 再核一遍' })
+  assert.equal((await orca.request('wrapup.list', {})).items.length, 0, 'the card leaves once it is answered')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+  worker.__setForm(null)
+})
+
+test('answering 归档 in the sheet archives without sending anything', async () => {
+  const cli = fakeCli([done()])
+  worker.__setAdapter(cli.adapter)
+  worker.__setForm(async () => ({ decision: 'archive', text: '' }))
+  const orca = await mountWorker(worker, { host: host() })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  await orca.request('wrapup.list', { refresh: true })
+
+  await orca.request('wrapup.popup', { sessionId: SESSION })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(cli.calls.send, undefined, 'archive must never send')
+  const after = await orca.request('wrapup.list', {})
+  assert.equal(after.items.length, 0)
+  assert.equal(after.archived.length, 1)
+  await orca.deactivate()
+  worker.__setAdapter(null)
+  worker.__setForm(null)
+})
+
+test('a terminal session is not offered a follow-up in the sheet', async () => {
+  const cli = fakeCli([done({ kind: 'terminal' })])
+  worker.__setAdapter(cli.adapter)
+  let asked: { allowContinue: boolean } | null = null
+  worker.__setForm(async (input) => {
+    asked = { allowContinue: input.allowContinue }
+    return { decision: 'dismissed', text: '' }
+  })
+  const orca = await mountWorker(worker, { host: host() })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  await orca.request('wrapup.list', { refresh: true })
+  await orca.request('wrapup.popup', { sessionId: SESSION })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual(asked, { allowContinue: false })
+  assert.equal((await orca.request('wrapup.list', {})).items.length, 1, 'dismissing keeps the card')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+  worker.__setForm(null)
 })
 
 test('settings persist and are trimmed to their bounds', async () => {

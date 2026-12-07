@@ -1,6 +1,6 @@
 # 会话收尾 · Agent Wrap-Up（Orca 插件）
 
-> 一个会话结束时，不用再去翻是哪一栏变了：插件把「刚结束、等你发话」的会话收成一张卡片，
+> 一个会话结束时，不用再去翻是哪一栏变了：插件弹一个原生窗口（或收成一张卡片），
 > 带上它最后一段回复，并只问你一件事 —— **续发，还是归档**。
 
 对标 CodexBuddy 的「回合结束主动确认」：Orca 原生只有状态栏里的绿色小勾和一条 `done` 状态，
@@ -9,7 +9,7 @@
 | | |
 |---|---|
 | 插件 id | `agent-wrap-up` |
-| 形态 | 右侧栏面板 + 状态栏徽标 + 桌面通知 |
+| 形态 | 原生弹窗（macOS）+ 右侧栏面板 + 状态栏徽标 + 桌面通知 |
 | 最低 Orca | `>=1.4.259` |
 | 平台 | macOS / Linux / Windows（跟着 Orca 桌面端） |
 
@@ -23,14 +23,21 @@
 3. **桌面通知带结尾而不是开头**：通知正文取回复的**末尾**（最多 900 字，在段落/行/句号处截断，
    被截断时以 `…` 起头），最后再补一行「续发还是归档？点状态栏『收尾』或按 ⌘⌥U」——
    Orca 的通知不能带按钮、也收不到点击，所以只能把入口写进正文。
-4. **两个动作**：
+4. **原生弹窗（v0.4.0，默认开）**：回合一结束就弹一个 AppKit 原生窗口 —— 全文回复（可滚动）、
+   「续发内容」输入框、「归档」和「续发」两个按钮，答完即走，不用先开面板。
+   Orca 的插件 API 里没有 dialog（`notifications.show` 只有 title/body，没有按钮、没有点击回调；
+   `contributes` 拒绝 `dialogs`/`modal`/`overlays` 这类键），所以窗口由插件 worker 自己拥有：
+   `native/wrapup-form.swift` 随插件发布，首次使用时用 `xcrun swiftc` 编译进
+   `~/Library/Caches/agent-wrap-up/bin/`，之后直接执行。只在 macOS 上提供。
+   有三处防误触：窗口会避开鼠标位置；出现后的 0.45 秒内不接收鼠标事件；早于窗口出现的点击一律忽略。
+5. **两个动作**：
    - **续发**：把你写的内容作为一条新消息 `orca agent send` 给这个会话（有 `send` 回执失败时卡片保留，方便重试）。
    - **归档**：只是把卡片从队列拿走，不碰会话本身；归档列表里可以「放回」。
-5. **去查看**：卡片右上角按 `workspace.list` / `agents.list` 解析出的位置，直接
+6. **去查看**：卡片右上角按 `workspace.list` / `agents.list` 解析出的位置，直接
    `workspace.open` + `terminal.focus` 跳到那个会话，不用自己去找是哪一栏。
-6. **状态栏跟着变**：`0` 时是 `收尾` + 勾；有待处理时是 `收尾 N` + 铃，其中有人等你拍板时转
+7. **状态栏跟着变**：`0` 时是 `收尾` + 勾；有待处理时是 `收尾 N` + 铃，其中有人等你拍板时转
    `warning` 色。点一下（或 `Mod+Alt+U`）开面板。
-7. **持久化**：队列在插件自己的 `storage` 里，重启 Orca 仍在。
+8. **持久化**：队列在插件自己的 `storage` 里，重启 Orca 仍在。
 
 ## 安装
 
@@ -76,6 +83,7 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 
 ## 设置
 
+- **回合结束时弹原生收尾窗口**（默认开；macOS）
 - **新卡片桌面通知**（默认开）
 - **忽略插件启动前已结束的会话**（默认开；否则一装上就被历史刷屏）
 - **回复预览字数**（默认 700，可到 4000）
@@ -84,8 +92,10 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 ## 已知边界
 
 - Orca **没有**插件可调用的 modal/dialog API（`contributes` 里只有 panels / editors / commands /
-  keybindings / statusBarItems / settings / events / hooks），所以「弹窗」由这三件套组成：
-  状态栏徽标 + 桌面通知 + 右侧栏卡片。点徽标或 `Mod+Alt+U` 打开面板。
+  keybindings / statusBarItems / settings / events / hooks，`notifications.show` 只有 title/body）。
+  v0.4.0 的原生窗口是插件自己起的 AppKit 进程，不是 Orca 的 dialog：它只能显示一段文本、
+  收一行输入、回两个结果，不能嵌入面板组件，也不受 Orca 主题控制。
+- 原生窗口只在 macOS 可用，首次弹出会编译约 1–2 秒；没有 `xcrun swiftc` 时静默退回面板 + 通知。
 - 桌面通知的 `body` 上限 1000 字、`title` 上限 120 字，这是 Orca host 的 schema 限制，
   不是插件的取舍；要读全文就点开卡片。
 - 「去查看」走 `workspace.open` + `terminal.focus`，不会把 Orca 窗口提到前台（Orca 明确不这么做）。
@@ -101,7 +111,7 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 
 ```bash
 orca plugin validate .
-orca plugin test .        # 30 条：队列状态机、全文补读、通知取尾部、去查看、状态栏、面板
+orca plugin test .        # 45 条：队列状态机、全文补读、通知取尾部、去查看、状态栏、面板、窗口协议与决策路由
 orca plugin check .       # 渲染 4 个场景并报运行时错误
 orca plugin types .       # 写 .orca/types（tsconfig 继承它）
 orca plugin dev watch .   # 载入本文件夹，实时看日志与热重载
@@ -115,6 +125,8 @@ src/orcaCli.ts    CLI 适配层（list / read / send），可注入假实现
 src/queue.ts      纯函数状态机：谁进队列、去重、归档、恢复、通知正文截断
 src/worker.ts     事件、轮询、通知、存储
 src/panel.tsx     右侧栏卡片
+src/nativeForm.ts 原生窗口：编译缓存、参数契约、决策解析、排队
+native/wrapup-form.swift  原生窗口本体（AppKit），首次使用时编译
 ```
 
 ## License

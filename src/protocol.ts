@@ -47,6 +47,11 @@ export type WrapUpSettings = {
   hiddenWorkspaces: string[]
   /** Do not pop a card for sessions that were already done when the plugin started. */
   ignoreExisting: boolean
+  /**
+   * Pop the native answer sheet when a turn ends, so the decision arrives without opening the
+   * panel. macOS only; the sheet is compiled from `native/wrapup-form.swift` on first use.
+   */
+  popup: boolean
 }
 
 export type WrapUpSnapshot = {
@@ -83,9 +88,17 @@ declare module 'orca' {
     'wrapup.restore': { input: { sessionId: string }; output: DecisionResult }
     /** Saves one setting; `hiddenWorkspaces` takes a comma-separated string. */
     'wrapup.saveSettings': {
-      input: { notify?: boolean; previewChars?: number; hiddenWorkspaces?: string; ignoreExisting?: boolean }
+      input: {
+        notify?: boolean
+        previewChars?: number
+        hiddenWorkspaces?: string
+        ignoreExisting?: boolean
+        popup?: boolean
+      }
       output: WrapUpSettings
     }
+    /** Opens the native answer sheet for one card now, as if its turn had just ended. */
+    'wrapup.popup': { input: { sessionId: string }; output: DecisionResult }
     /** Reads the full last reply; the card only carries a preview. */
     'wrapup.replyDetail': { input: { sessionId: string }; output: { text: string; error: string | null } }
     /** Shows the session's workspace and focuses its terminal, the way clicking it does. */

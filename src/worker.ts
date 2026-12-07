@@ -8,6 +8,14 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { createCliAdapter, type CliAdapter, type CliAgent, type CliEntry } from './orcaCli'
 import type { WrapUpItem, WrapUpSettings } from './protocol'
 import {
+  askForm,
+  closeForm,
+  formIsOverridden,
+  __setForm as setFormSource,
+  type NativeFormResult,
+  type NativeFormUnavailable
+} from './nativeForm'
+import {
   candidates,
   emptyQueue,
   normalizeQueue,
@@ -40,7 +48,8 @@ export const DEFAULT_SETTINGS: WrapUpSettings = {
   notify: true,
   previewChars: 700,
   hiddenWorkspaces: [],
-  ignoreExisting: true
+  ignoreExisting: true,
+  popup: true
 }
 
 /**
@@ -52,6 +61,16 @@ let adapterFactory: (() => CliAdapter) | null = null
 let cleanup: (() => void) | null = null
 export function __setAdapter(adapter: CliAdapter | null): void {
   adapterFactory = adapter ? () => adapter : null
+}
+
+/**
+ * Test hook, the sibling of `__setAdapter`: answer for the window so the decision-to-action
+ * routing can be proven without a display. Pass null to restore the real sheet.
+ */
+export function __setForm(
+  answer: ((input: { sessionId: string; allowContinue: boolean }) => Promise<NativeFormResult | NativeFormUnavailable>) | null
+): void {
+  setFormSource(answer ? (input) => answer(input) : null)
 }
 
 function parseHidden(raw: unknown): string[] {
@@ -72,7 +91,8 @@ export function normalizeSettings(raw: unknown): WrapUpSettings {
     notify: typeof value.notify === 'boolean' ? value.notify : DEFAULT_SETTINGS.notify,
     previewChars,
     hiddenWorkspaces: parseHidden(value.hiddenWorkspaces),
-    ignoreExisting: typeof value.ignoreExisting === 'boolean' ? value.ignoreExisting : DEFAULT_SETTINGS.ignoreExisting
+    ignoreExisting: typeof value.ignoreExisting === 'boolean' ? value.ignoreExisting : DEFAULT_SETTINGS.ignoreExisting,
+    popup: typeof value.popup === 'boolean' ? value.popup : DEFAULT_SETTINGS.popup
   }
 }
 
@@ -91,6 +111,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   const cli = adapterFactory ? adapterFactory() : createCliAdapter()
   // Guard against touching a real Orca when `orca plugin test` or `plugin check` runs this file.
   const probing = adapterFactory === null && looksLikeTestRun()
+
+  // `orca plugin test` and `plugin check` drive this file without a display, and a real sheet
+  // would block them forever waiting for a person. They get the routing, not the window.
+  // A test that supplies its own answer (`__setForm`) still wants the routing to run; only the
+  // window itself is skipped.
+  // `probing` means "there is no real Orca at the other end"; the window is a separate question,
+  // answered at the moment a sheet would open (see `popupDecision`).
+  const headless = looksLikeTestRun()
 
   let state: QueueState = emptyQueue()
   let settings: WrapUpSettings = { ...DEFAULT_SETTINGS }
@@ -238,8 +266,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       // a settings change can still let the next read show the queue.
       if (!settings.ignoreExisting) firstRun = false
       await persist()
-      if (settings.notify && added.length > 0) await notifyNew(added)
+      if (added.length > 0 && settings.notify) await notifyNew(added)
       if (push) publish()
+      // After the queue is on disk and the panel is painted: the sheet is the last thing to show,
+      // and answering it must not race the write that created the card.
+      if (added.length > 0 && settings.popup && !headless) void popupNew(added)
     } finally {
       // Nothing to undo: `refresh` owns the in-flight promise.
     }
@@ -357,6 +388,74 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /**
+   * The native sheet: the person answers "continue or archive" without opening the panel. It
+   * runs the same two paths the panel buttons run, so one code path owns each decision.
+   */
+  async function popupDecision(item: WrapUpItem): Promise<string> {
+    const live = state.items.find((entry) => entry.sessionId === item.sessionId) ?? item
+    const text = live.replyFull ?? live.reply
+    const name = (live.title || '一个会话').replace(/\s+/g, ' ').trim()
+    const hint =
+      live.signal === 'needs-person'
+        ? `${name} 停下来了，等你拍板`
+        : `${name} 刚结束这一回合，回复的结尾如下`
+    const log = (line: string): void => {
+      try {
+        orca.log(line)
+      } catch {
+        // Logging is a nicety.
+      }
+    }
+    if (headless && !formIsOverridden()) {
+      return '没弹出窗口：测试环境不弹窗口'
+    }
+    const answer = await askForm(
+      { sessionId: live.sessionId, title: '会话收尾', hint, reply: text, allowContinue: live.kind !== 'terminal' },
+      log
+    )
+    if ('reason' in answer) return `没弹出窗口：${answer.reason}`
+    if (answer.decision === 'dismissed') return '窗口已关闭，卡片还在列表里'
+    if (answer.decision === 'archive') {
+      state = removeCard(state, live.sessionId, true)
+      await serial(persist)
+      publish()
+      return '已归档，不再打扰'
+    }
+    if (probing) return '调试环境不发送消息'
+    const sent = await cli.send(live.sessionId, answer.text.trim())
+    if (!sent.ok) return sent.error ?? '发送失败，卡片还在'
+    state = removeCard(state, live.sessionId, false)
+    await serial(persist)
+    publish()
+    scheduleRefresh()
+    return '已发送，等它回答'
+  }
+
+  /**
+   * Pop the sheet for the card that just arrived. When several turns ended at once (a restart, a
+   * burst of agents) only the newest gets a window: stacking one sheet per session would fight
+   * for the same pointer, and the rest are already counted in the status bar.
+   */
+  async function popupNew(added: readonly WrapUpItem[]): Promise<void> {
+    if (disposed) return
+    const newest = added[added.length - 1]
+    if (!newest) return
+    const card = state.items.find((entry) => entry.sessionId === newest.sessionId)
+    // The person may have answered in the panel before the sheet got here.
+    if (!card) return
+    const message = await popupDecision(card)
+    try {
+      orca.log(
+        added.length > 1
+          ? `${added.length} 个回合同时结束，只为最新的一个弹窗；其余 ${added.length - 1} 个在面板里`
+          : message
+      )
+    } catch {
+      // Best effort.
+    }
+  }
+
   function bareSessionId(raw: string | null | undefined): string {
     return (raw ?? '').replace(/^orca_session_id:/i, '').replace(/^chat:/i, '').trim().toLowerCase()
   }
@@ -393,6 +492,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.commands.register('refresh', async () => {
     await refresh(true)
     return state.items.length === 0 ? '没有待收尾的会话' : `${state.items.length} 个会话等你决定`
+  })
+
+  // Both entry points start the sheet and return at once: the answer arrives minutes later, and
+  // no command or panel request may stay open that long.
+  orca.commands.register('popup', async () => {
+    await load()
+    if (refreshedAt === 0) await refresh(false)
+    const newest = state.items[0]
+    if (!newest) return '没有待收尾的会话'
+    if (probing) return '调试环境不弹窗口'
+    void popupDecision(newest)
+    return '收尾窗口已弹出，答完即走'
   })
 
   orca.panels.handle('wrapup.list', async (input) => {
@@ -441,12 +552,23 @@ export default function activate(orca: OrcaWorkerApi): void {
           : settings.previewChars,
       hiddenWorkspaces:
         input.hiddenWorkspaces === undefined ? settings.hiddenWorkspaces : parseHidden(input.hiddenWorkspaces),
-      ignoreExisting: typeof input.ignoreExisting === 'boolean' ? input.ignoreExisting : settings.ignoreExisting
+      ignoreExisting: typeof input.ignoreExisting === 'boolean' ? input.ignoreExisting : settings.ignoreExisting,
+      popup: typeof input.popup === 'boolean' ? input.popup : settings.popup
     }
     settings = next
     await serial(persistSettings)
     publish()
     return settings
+  })
+
+  orca.panels.handle('wrapup.popup', async ({ sessionId }) => {
+    await load()
+    const item = state.items.find((entry) => entry.sessionId === sessionId)
+    if (!item) return { ok: false, message: '这张卡片已经不在了' }
+    if (probing) return { ok: false, message: '调试环境不弹窗口' }
+    // Answer immediately: the person decides in a window that can stay open for minutes.
+    void popupDecision(item)
+    return { ok: true, message: '收尾窗口已弹出，答完即走' }
   })
 
   orca.panels.handle('wrapup.replyDetail', async ({ sessionId }) => {
@@ -511,6 +633,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   cleanup = () => {
     disposed = true
+    closeForm()
     if (debounce) clearTimeout(debounce)
     if (poll) clearInterval(poll)
     debounce = null

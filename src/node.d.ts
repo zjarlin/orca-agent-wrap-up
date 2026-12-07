@@ -4,8 +4,10 @@
 
 declare const process: {
   platform: string
+  pid: number
   env: Record<string, string | undefined>
   resourcesPath?: string
+  cwd(): string
 }
 
 declare module 'node:child_process' {
@@ -16,16 +18,26 @@ declare module 'node:child_process' {
     maxBuffer?: number
     windowsHide?: boolean
   }
+  export interface ExecFileError extends Error {
+    code?: number | string
+    killed?: boolean
+    signal?: string
+  }
   export function execFile(
     file: string,
     args: readonly string[],
     options: ExecFileOptions,
-    callback: (error: Error | null, stdout: string, stderr: string) => void
-  ): unknown
+    callback: (error: ExecFileError | null, stdout: string, stderr: string) => void
+  ): { kill?: (signal?: string) => boolean }
 }
 
 declare module 'node:fs' {
   export function existsSync(path: string): boolean
+  export function readFileSync(path: string, encoding: 'utf8'): string
+  export function writeFileSync(path: string, data: string, encoding: 'utf8'): void
+  export function renameSync(from: string, to: string): void
+  export function unlinkSync(path: string): void
+  export function mkdirSync(path: string, options: { recursive: true }): string | undefined
 }
 
 declare module 'node:path' {
@@ -33,4 +45,20 @@ declare module 'node:path' {
     join(...parts: string[]): string
   }
   export default path
+}
+
+declare module 'node:os' {
+  const os: {
+    homedir(): string
+    tmpdir(): string
+  }
+  export default os
+}
+
+declare module 'node:crypto' {
+  const crypto: {
+    randomBytes(size: number): { toString(encoding: 'hex'): string }
+    createHash(algorithm: string): { update(data: string): { digest(encoding: 'hex'): string } }
+  }
+  export default crypto
 }

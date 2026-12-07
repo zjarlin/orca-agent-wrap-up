@@ -88,6 +88,18 @@ async function sendReply(item: WrapUpItem): Promise<void> {
   }
 }
 
+async function openPopup(item: WrapUpItem): Promise<void> {
+  setBusy(item.sessionId, true)
+  try {
+    const answer = await plugin.request('wrapup.popup', { sessionId: item.sessionId })
+    set(notice, answer.message)
+  } catch (caught) {
+    set(notice, `弹窗失败：${messageOf(caught)}`)
+  } finally {
+    setBusy(item.sessionId, false)
+  }
+}
+
 async function archive(item: WrapUpItem): Promise<void> {
   setBusy(item.sessionId, true)
   try {
@@ -127,7 +139,13 @@ async function loadDetail(item: WrapUpItem): Promise<void> {
   }
 }
 
-type SaveFields = { notify?: boolean; previewChars?: number; ignoreExisting?: boolean; hiddenWorkspaces?: string }
+type SaveFields = {
+  notify?: boolean
+  previewChars?: number
+  ignoreExisting?: boolean
+  hiddenWorkspaces?: string
+  popup?: boolean
+}
 
 async function saveSettings(fields: SaveFields): Promise<void> {
   try {
@@ -207,6 +225,16 @@ function Card({ item }: { item: WrapUpItem }): ReturnType<typeof Box> {
           {item.kind === 'terminal' ? '点「去查看」跳到那个终端' : '续发排在当前回合之后'}
         </Text>
         <Row gap="xs">
+          <Button
+            variant="ghost"
+            size="xs"
+            icon="open-external"
+            disabled={isBusy}
+            tooltip="弹出原生收尾窗口：全文回复 + 续发输入框 + 归档"
+            onPress={() => void openPopup(item)}
+          >
+            弹窗
+          </Button>
           <Button variant="ghost" size="xs" disabled={isBusy} onPress={() => void archive(item)}>
             归档
           </Button>
@@ -243,6 +271,16 @@ function Settings(): ReturnType<typeof Stack> {
           label="有新卡片时弹桌面通知"
           checked={settings.notify}
           onChange={(checked) => void saveSettings({ notify: checked })}
+        />
+      </Field>
+      <Field
+        label="回合结束时弹原生收尾窗口"
+        description="会话一结束就弹一个原生窗口：全文回复 + 续发输入框 + 归档/续发按钮。只在 macOS 上可用；首次会编译窗口，约几秒。"
+      >
+        <Switch
+          label="回合结束时弹原生收尾窗口"
+          checked={settings.popup}
+          onChange={(checked) => void saveSettings({ popup: checked })}
         />
       </Field>
       <Field

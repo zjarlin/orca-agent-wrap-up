@@ -6,7 +6,7 @@ function snapshot(over: Partial<WrapUpSnapshot> = {}): WrapUpSnapshot {
   return {
     items: [],
     archived: [],
-    settings: { notify: true, previewChars: 700, hiddenWorkspaces: [], ignoreExisting: true },
+    settings: { notify: true, previewChars: 700, hiddenWorkspaces: [], ignoreExisting: true, popup: true },
     error: null,
     refreshedAt: Date.UTC(2026, 11, 7, 4, 0, 0),
     ...over

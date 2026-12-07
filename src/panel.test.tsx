@@ -28,7 +28,7 @@ function snapshot(over: Partial<WrapUpSnapshot> = {}): WrapUpSnapshot {
       }
     ],
     archived: [],
-    settings: { notify: true, previewChars: 700, hiddenWorkspaces: [], ignoreExisting: true },
+    settings: { notify: true, previewChars: 700, hiddenWorkspaces: [], ignoreExisting: true, popup: true },
     error: null,
     refreshedAt: 2_000,
     ...over
