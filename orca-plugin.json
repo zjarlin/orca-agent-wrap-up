@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-wrap-up",
   "name": "会话收尾（Wrap-Up）",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A finished turn becomes a card carrying the whole last reply, with a decision: continue it, or archive it. Desktop notification shows how the reply ends.",
   "license": "MIT",
   "repository": "https://github.com/zjarlin/orca-agent-wrap-up",
