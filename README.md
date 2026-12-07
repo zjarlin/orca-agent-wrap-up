@@ -79,6 +79,11 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 
 ## 开发
 
+> 无桌面端的机器（`orca serve` / headless）上，`orca` CLI 的插件资源目录可能缺失，
+> `plugin types|test|check` 会报 `Cannot find module '.../resources/plugins/declarative/orca-test-register.mjs'`。
+> 把官方仓库 `stablyai/orca` 的 `resources/plugins/{declarative,types}/` 放到该路径即可，
+> 或在桌面端所在的机器上开发。
+
 ```bash
 orca plugin validate .
 orca plugin test .        # 21 条：队列状态机、worker、面板
