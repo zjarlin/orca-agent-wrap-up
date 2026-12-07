@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-wrap-up",
   "name": "会话收尾（Wrap-Up）",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "A finished turn becomes a card carrying the whole last reply, with a decision: continue it, or archive it. Desktop notification shows how the reply ends.",
   "license": "MIT",
   "repository": "https://github.com/zjarlin/orca-agent-wrap-up",
@@ -58,7 +58,7 @@
       {
         "key": "notify",
         "title": "新卡片桌面通知",
-        "description": "有会话刚结束时弹一条系统通知，正文取自回复的结尾（最多 900 字）。",
+        "description": "有会话刚结束时弹一条系统通知：正文取自回复的结尾，末尾一行告诉你「续发还是归档」在哪里点。",
         "type": "boolean",
         "default": true
       },
