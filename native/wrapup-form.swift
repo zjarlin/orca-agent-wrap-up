@@ -323,6 +323,44 @@ if CommandLine.arguments.dropFirst().first == "--selftest" {
   exit(1)
 }
 
+// `--selftest-appkit bare|click|send` drives the real FormController with events posted into this
+// process, so the monitor → press bookkeeping → button action chain is exercised, not just the
+// pure rule. `bare` = a mouse-up with no press in the sheet (what a click aimed at another app
+// looks like here): nothing may happen. `click` = press and release on 归档: it must archive.
+if CommandLine.arguments.dropFirst().first == "--selftest-appkit" {
+  let mode = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "bare"
+  let app = NSApplication.shared
+  app.setActivationPolicy(.accessory)
+  let controller = FormController(sessionId: "selftest", title: "t", hint: "h", reply: "r", allowContinue: true)
+  NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+    controller.note(event)
+    return event
+  }
+  controller.window.ignoresMouseEvents = false
+  controller.window.orderFrontRegardless()
+  let target = mode == "send" ? controller.sendButton : controller.archiveButton
+  if mode == "send" { controller.field.stringValue = "接着说" }
+  let bounds = target.convert(target.bounds, to: nil)
+  let point = NSPoint(x: bounds.midX, y: bounds.midY)
+  func post(_ type: NSEvent.EventType) {
+    let event = NSEvent.mouseEvent(
+      with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: controller.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+    )
+    if let event { NSApp.postEvent(event, atStart: false) }
+  }
+  DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+    if mode != "bare" { post(.leftMouseDown) }
+    post(.leftMouseUp)
+  }
+  DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+    let expected = mode == "click" || mode == "send"
+    FileHandle.standardError.write(Data("SELFTEST-APPKIT \(mode) finished=\(controller.finished)\n".utf8))
+    exit(controller.finished == expected ? 0 : 1)
+  }
+  app.run()
+}
+
 let arguments = CommandLine.arguments
 let sessionId = arguments.count > 1 ? arguments[1] : ""
 let title = arguments.count > 2 ? arguments[2] : "会话收尾"

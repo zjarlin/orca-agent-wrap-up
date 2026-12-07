@@ -69,6 +69,28 @@ test('the sheet refuses to answer for a click that began elsewhere, and keeps of
   }
   try {
     execFileSync(built, ['--selftest'], { stdio: 'pipe', timeout: 30_000 })
+    // The pure rule is not enough: the chain monitor -> press bookkeeping -> button action is
+    // what actually runs. Post real AppKit events into the process and check the outcome.
+    for (const mode of ['bare', 'click', 'send']) {
+      let output = ''
+      try {
+        output = String(
+          execFileSync(built, ['--selftest-appkit', mode], { stdio: 'pipe', timeout: 30_000 })
+        )
+      } catch (caught) {
+        // No window server for this process (a headless runner): nothing to drive.
+        if (/Unable to (open|connect)|NSApplication|window server/i.test(String(caught))) return
+        throw caught
+      }
+      if (mode === 'bare') {
+        assert.ok(!output.includes('"decision"'), 'a bare mouse-up answered for the person')
+      } else if (mode === 'click') {
+        assert.ok(output.includes('"decision":"archive"'), 'a real click on 归档 did not archive')
+      } else {
+        assert.ok(output.includes('"decision":"continue"'), 'a real click on 续发 did not send')
+        assert.ok(output.includes('接着说'), 'the typed follow-up was lost')
+      }
+    }
   } finally {
     unlinkSync(built)
   }
