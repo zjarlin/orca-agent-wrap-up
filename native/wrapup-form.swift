@@ -12,6 +12,20 @@ func trace(_ text: String) {
   FileHandle.standardError.write(Data((text + "\n").utf8))
 }
 
+/// Full mouse/keyboard tracing is for diagnosing "did the sheet answer itself": it is noisy, so it
+/// only runs while the marker file exists. The one-line note per decision below is always on.
+let verboseTrace = FileManager.default.fileExists(atPath: "/tmp/wrapup-trace")
+
+func describe(_ event: NSEvent?) -> String {
+  guard let event else { return "no event" }
+  let delta = String(format: "%.3f", event.timestamp - startUptime)
+  // `eventSourceUnixProcessID` is 0 for a real mouse/keyboard and the poster's pid for a
+  // synthesized event (`CGEventPost`), which is how "who answered the sheet" is answered.
+  let source = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) ?? -1
+  let pointer = NSEvent.mouseLocation
+  return "type=\(event.type.rawValue) ts+\(delta)s win=\(event.windowNumber) at=\(Int(event.locationInWindow.x)),\(Int(event.locationInWindow.y)) srcPid=\(source) pointer=\(Int(pointer.x)),\(Int(pointer.y))"
+}
+
 func jsonString(_ text: String) -> String {
   var out = ""
   for scalar in text.unicodeScalars {
@@ -32,8 +46,29 @@ func jsonString(_ text: String) -> String {
   return out
 }
 
-/// Put the sheet somewhere the pointer is not. A window that appears under the cursor turns the
-/// person's next click into a decision they did not make — the press lands on 归档 or 续发.
+/// The rectangle a window should occupy for a given origin, and whether it is clear of the
+/// pointer's "working area". Kept separate so the placement can be checked without a window.
+///
+/// A sheet that merely avoids the pointer pixel can still land on the spot the person is about to
+/// click: on 2026-12-07 a centred sheet covered the editor behind it and took the release of a
+/// click aimed at that editor, which read as "归档". Avoid a radius, not a point.
+func originClearOfPointer(origin: NSPoint, size: NSSize, pointer: NSPoint, slack: CGFloat) -> Bool {
+  let frame = NSRect(origin: origin, size: size)
+  return !frame.insetBy(dx: -slack, dy: -slack).contains(pointer)
+}
+
+/// Does a release answer this control? Only when the press began on the control itself, or the
+/// key equivalent was used. A release whose press went to another app (a click that started
+/// before the sheet appeared, or a sheet that popped up under a click in flight) arrives here as
+/// a bare mouse-up with no press on the control, and must be ignored rather than read as a
+/// decision. Observed 2026-12-07: a centred sheet took the release of a click aimed at the editor
+/// behind it and archived the card.
+func releaseAnswers(press: NSPoint?, control: NSRect, isKeyEquivalent: Bool) -> Bool {
+  if isKeyEquivalent { return true }
+  guard let press else { return false }
+  return control.contains(press)
+}
+
 func placeAwayFromPointer(_ panel: NSWindow) {
   guard let screen = NSScreen.main else {
     panel.center()
@@ -43,23 +78,21 @@ func placeAwayFromPointer(_ panel: NSWindow) {
   let size = panel.frame.size
   let margin: CGFloat = 24
   let pointer = NSEvent.mouseLocation
-  // Preferred order: centred, then the four corners, each inset from the edges.
+  // Preferred order: the four corners, inset from the edges, then centred, then anywhere. Corners
+  // first because the middle of the screen is where a person is usually working.
   let candidates: [NSPoint] = [
-    NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2),
     NSPoint(x: visible.maxX - size.width - margin, y: visible.maxY - size.height - margin),
     NSPoint(x: visible.minX + margin, y: visible.maxY - size.height - margin),
     NSPoint(x: visible.maxX - size.width - margin, y: visible.minY + margin),
-    NSPoint(x: visible.minX + margin, y: visible.minY + margin)
+    NSPoint(x: visible.minX + margin, y: visible.minY + margin),
+    NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
   ]
-  // A little slack around the pointer: the person may be about to click where they were aiming.
-  let slack: CGFloat = 90
-  for origin in candidates {
-    let frame = NSRect(origin: origin, size: size)
-    let guarded = frame.insetBy(dx: -slack, dy: -slack)
-    if !guarded.contains(pointer) {
-      panel.setFrameOrigin(origin)
-      return
-    }
+  // A generous radius: the person may be about to click where they were aiming, not only where
+  // the pointer happens to sit this instant.
+  let slack: CGFloat = 160
+  for origin in candidates where originClearOfPointer(origin: origin, size: size, pointer: pointer, slack: slack) {
+    panel.setFrameOrigin(origin)
+    return
   }
   panel.center()
 }
@@ -67,12 +100,19 @@ func placeAwayFromPointer(_ panel: NSWindow) {
 final class FormController: NSObject, NSWindowDelegate {
   let window: NSPanel
   let field: NSTextField
+  let archiveButton: NSButton
+  let sendButton: NSButton
   let sessionId: String
   /// Terminal-backed sessions have no chat to send a follow-up to.
   let allowContinue: Bool
   /// Clicks that were already in flight when the sheet appeared must not answer for the person.
   let shownAt: TimeInterval
   var finished = false
+  /// Where the last press landed, in window coordinates. A release on a button only counts when
+  /// the press itself was on that button: a click that began in another app arrives here as a
+  /// bare mouse-up, and must not answer "archive" for the person (observed 2026-12-07: a sheet
+  /// centred on screen ate a click aimed at the editor behind it, twice).
+  var pressAt: NSPoint? = nil
 
   init(sessionId: String, title: String, hint: String, reply: String, allowContinue: Bool) {
     self.sessionId = sessionId
@@ -87,6 +127,9 @@ final class FormController: NSObject, NSWindowDelegate {
     )
     panel.title = title
     panel.level = .floating
+    // Do not take focus from the editor behind it: the sheet asks for an answer, it does not
+    // interrupt typing. It can still be clicked and typed into (it activates on click).
+    panel.styleMask.insert(.nonactivatingPanel)
     panel.isReleasedWhenClosed = false
     placeAwayFromPointer(panel)
     self.window = panel
@@ -138,12 +181,14 @@ final class FormController: NSObject, NSWindowDelegate {
     content.addSubview(hintRow)
 
     let archive = NSButton(title: "归档", target: nil, action: nil)
+    self.archiveButton = archive
     archive.frame = NSRect(x: 470, y: 86, width: 106, height: 32)
     archive.bezelStyle = .rounded
     archive.autoresizingMask = [.minXMargin, .minYMargin]
     content.addSubview(archive)
 
     let send = NSButton(title: "续发", target: nil, action: nil)
+    self.sendButton = send
     send.frame = NSRect(x: 594, y: 86, width: 106, height: 32)
     send.bezelStyle = .rounded
     send.keyEquivalent = "\r"
@@ -169,17 +214,47 @@ final class FormController: NSObject, NSWindowDelegate {
     return event.timestamp < shownAt + 0.35
   }
 
+  /// Track every press so a release can be tied to one. The monitor runs for the life of the
+  /// sheet and costs one comparison per click.
+  func note(_ event: NSEvent) {
+    switch event.type {
+    case .leftMouseDown:
+      pressAt = event.window === window ? event.locationInWindow : nil
+    case .leftMouseUp:
+      // Cleared after AppKit has delivered the release and run the button's action.
+      DispatchQueue.main.async { self.pressAt = nil }
+    default:
+      break
+    }
+  }
+
+  /// True only for a click the person began on this very control.
+  func pressed(_ view: NSView) -> Bool {
+    let key = NSApp.currentEvent.map { $0.type == .keyDown } ?? false
+    return releaseAnswers(press: pressAt, control: view.convert(view.bounds, to: nil), isKeyEquivalent: key)
+  }
+
   @objc func archivePressed() {
+    trace("TRACE archive pressed by \(describe(NSApp.currentEvent))")
     if stale() {
       trace("TRACE ignored a click that predates the sheet")
+      return
+    }
+    if !pressed(archiveButton) {
+      trace("TRACE ignored a release whose press was not on 归档")
       return
     }
     finish(decision: "archive", text: "")
   }
 
   @objc func sendPressed() {
+    trace("TRACE send pressed by \(describe(NSApp.currentEvent))")
     if stale() {
       trace("TRACE ignored a click that predates the sheet")
+      return
+    }
+    if !pressed(sendButton) {
+      trace("TRACE ignored a release whose press was not on 续发")
       return
     }
     if !allowContinue {
@@ -196,16 +271,56 @@ final class FormController: NSObject, NSWindowDelegate {
   }
 
   func windowWillClose(_ notification: Notification) {
+    trace("TRACE window closing")
     finish(decision: "dismissed", text: "")
   }
 
   func finish(decision: String, text: String) {
     if finished { return }
     finished = true
+    trace("TRACE finish \(decision)")
     let line = "{\"sessionId\":\"\(jsonString(sessionId))\",\"decision\":\"\(decision)\",\"text\":\"\(jsonString(text))\"}"
     FileHandle.standardOutput.write(Data((line + "\n").utf8))
     exit(0)
   }
+}
+
+// `--selftest` proves the two rules that keep the sheet from answering for the person, with no
+// window and no display. Run by `orca plugin test` through a compiled copy.
+if CommandLine.arguments.dropFirst().first == "--selftest" {
+  var failures: [String] = []
+  func check(_ ok: Bool, _ what: String) {
+    if !ok { failures.append(what) }
+  }
+  let button = NSRect(x: 470, y: 86, width: 106, height: 32)
+  check(!releaseAnswers(press: nil, control: button, isKeyEquivalent: false),
+        "a bare mouse-up from another app answered 归档")
+  check(!releaseAnswers(press: NSPoint(x: 40, y: 300), control: button, isKeyEquivalent: false),
+        "a release answered 归档 although the press was elsewhere in the sheet")
+  check(!releaseAnswers(press: NSPoint(x: 500, y: 300), control: button, isKeyEquivalent: false),
+        "a release answered 归档 although the press was above the button")
+  check(releaseAnswers(press: NSPoint(x: 520, y: 100), control: button, isKeyEquivalent: false),
+        "a real click on 归档 was ignored")
+  check(releaseAnswers(press: nil, control: button, isKeyEquivalent: true),
+        "the ⌘↩ key equivalent was ignored")
+
+  let size = NSSize(width: 720, height: 592)
+  let visible = NSRect(x: 0, y: 91, width: 2056, height: 1199)
+  // A pointer in the middle must never get a centred sheet: that is the working area.
+  let centred = NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
+  check(!originClearOfPointer(origin: centred, size: size, pointer: NSPoint(x: visible.midX, y: visible.midY), slack: 160),
+        "a centred sheet was allowed under the pointer")
+  // And a corner is not chosen when the pointer is already there.
+  let topRight = NSPoint(x: visible.maxX - size.width - 24, y: visible.maxY - size.height - 24)
+  check(!originClearOfPointer(origin: topRight, size: size, pointer: NSPoint(x: visible.maxX - 60, y: visible.maxY - 60), slack: 160),
+        "the sheet was allowed in the corner the pointer was working in")
+
+  if failures.isEmpty {
+    FileHandle.standardError.write(Data("SELFTEST ok\n".utf8))
+    exit(0)
+  }
+  for line in failures { FileHandle.standardError.write(Data("SELFTEST fail: \(line)\n".utf8)) }
+  exit(1)
 }
 
 let arguments = CommandLine.arguments
@@ -216,16 +331,34 @@ let replyPath = arguments.count > 4 ? arguments[4] : ""
 let reply = (try? String(contentsOfFile: replyPath, encoding: .utf8)) ?? "（读不到这条回复）"
 let allowContinue = (arguments.count > 5 ? arguments[5] : "1") != "0"
 
-trace("TRACE start pid=\(ProcessInfo.processInfo.processIdentifier)")
+let startUptime = ProcessInfo.processInfo.systemUptime
+trace("TRACE start pid=\(ProcessInfo.processInfo.processIdentifier) verbose=\(verboseTrace)")
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+if verboseTrace {
+  // Bytes and frames, so a window that places itself under the pointer is visible in the log.
+  trace("TRACE screen \(NSScreen.main.map { "\(Int($0.visibleFrame.origin.x)),\(Int($0.visibleFrame.origin.y)) \(Int($0.visibleFrame.width))x\(Int($0.visibleFrame.height))" } ?? "none") pointer \(NSEvent.mouseLocation)")
+}
 let controller = FormController(sessionId: sessionId, title: title, hint: hint, reply: reply, allowContinue: allowContinue)
+NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+  controller.note(event)
+  return event
+}
+if verboseTrace {
+  NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .keyDown, .flagsChanged]) { event in
+    trace("TRACE local \(describe(event)) start=\(Int(event.locationInWindow.x)),\(Int(event.locationInWindow.y))")
+    return event
+  }
+  trace("TRACE window \(controller.window.windowNumber) at \(Int(controller.window.frame.origin.x)),\(Int(controller.window.frame.origin.y)) size \(Int(controller.window.frame.width))x\(Int(controller.window.frame.height))")
+}
 // A click already in flight when the sheet appears is two events: the down went to whatever was
 // under the pointer, and the up lands here. Ignore mouse input for a moment so that pair cannot
 // press a button the person never aimed at.
 controller.window.ignoresMouseEvents = true
-controller.window.makeKeyAndOrderFront(nil)
-app.activate(ignoringOtherApps: true)
+controller.window.orderFrontRegardless()
+// Give the text field focus inside our own window only; the app that had the keyboard keeps it
+// until the person clicks the sheet.
+controller.window.makeFirstResponder(controller.field)
 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
   controller.window.ignoresMouseEvents = false
 }

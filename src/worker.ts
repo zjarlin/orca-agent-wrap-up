@@ -271,9 +271,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       // notification carry the actual last answer, not a teaser.
       await fillFullReplies(added)
       refreshedAt = Date.now()
-      // Only a run that actually applied "ignore existing" ends the first-run window; until then
-      // a settings change can still let the next read show the queue.
-      if (!settings.ignoreExisting) firstRun = false
+      // The first-run window is one read long: that read either memorised what was already done
+      // (`ignoreExisting`) or showed it, and either way the next turn that ends must become a
+      // card. Keeping it open while `ignoreExisting` was on (the default) memorised every later
+      // turn too, so the queue stayed empty forever.
+      firstRun = false
       await persist()
       if (added.length > 0 && settings.notify) await notifyNew(added)
       if (push) publish()

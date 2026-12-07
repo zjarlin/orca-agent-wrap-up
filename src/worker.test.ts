@@ -390,3 +390,22 @@ test('settings persist and are trimmed to their bounds', async () => {
   await orca.deactivate()
   worker.__setAdapter(null)
 })
+
+test('with the default settings, a turn that ends after the first read still pops a card', async () => {
+  // The first read memorises what was already finished; that must not leave the worker in
+  // "first run" forever, or every later turn would be memorised too and nothing would ever show.
+  const before = done({ orcaSessionId: 'bbbbbbbb-1111-2222-3333-444444444444', lastAssistantMessage: '旧的一轮' })
+  const cli = fakeCli([before])
+  worker.__setAdapter(cli.adapter)
+  const orca = await mountWorker(worker, { host: host() })
+  await orca.request('wrapup.list', { refresh: true })
+  let snapshot = await orca.request('wrapup.list', {})
+  assert.equal(snapshot.items.length, 0, 'the turn that was already done stays quiet')
+
+  // A turn ends while the worker keeps running.
+  cli.adapter.listAgents = async () => [{ ...before, orcaSessionId: SESSION, lastAssistantMessage: '新的一轮' }]
+  await orca.request('wrapup.list', { refresh: true })
+  snapshot = await orca.request('wrapup.list', {})
+  assert.equal(snapshot.items.length, 1, 'the new turn gets a card')
+  assert.equal(snapshot.items[0].sessionId, SESSION)
+})

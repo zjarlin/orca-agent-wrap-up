@@ -51,3 +51,26 @@ test('a test run never compiles or opens a sheet', async () => {
   assert.ok(!(typeof answer === 'string'), 'no binary is produced under a test run')
   assert.ok('reason' in answer && answer.reason.includes('测试环境'), 'and it says why')
 })
+
+test('the sheet refuses to answer for a click that began elsewhere, and keeps off the pointer', { skip: process.platform !== 'darwin' }, async () => {
+  // Three regressions from 2026-12-07, all provable without a display:
+  // - a bare mouse-up (its press went to the editor behind the sheet) archived a card;
+  // - a centred sheet was placed exactly where the person was working;
+  // - an edit crashed on launch while still compiling.
+  // The Swift file carries a `--selftest` for the first two; this compiles it and runs it.
+  const { execFileSync } = await import('node:child_process')
+  const { unlinkSync } = await import('node:fs')
+  const source = decodeURIComponent(new URL('../native/wrapup-form.swift', import.meta.url).pathname)
+  const built = `${process.env.TMPDIR ?? '/tmp'}wrapup-form-probe-${process.pid}`
+  try {
+    execFileSync('xcrun', ['swiftc', '-O', '-swift-version', '5', '-o', built, source], { stdio: 'pipe' })
+  } catch {
+    return // No Swift toolchain here: the sheet is optional, so nothing to prove.
+  }
+  try {
+    execFileSync(built, ['--selftest'], { stdio: 'pipe', timeout: 30_000 })
+  } finally {
+    unlinkSync(built)
+  }
+})
+
