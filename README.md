@@ -62,7 +62,8 @@ orca plugin install zjarlin/orca-agent-wrap-up
 | `notifications:show` | 弹「会话结束」通知 |
 | `storage:own` | 存队列、归档和设置 |
 | `settings:own` | 读写插件设置 |
-| `workspace:write` | 点了「打开工作区」时切过去（可选操作） |
+| `workspace:read` | 把卡片对到它所在的 workspace（「去查看」用） |
+| `workspace:write` | 点了「去查看」时切过去（可选操作） |
 
 数据不出本机：没有网络请求，不调用任何第三方接口，对话内容只在你自己的 Orca 与本地 CLI 之间流动。
 
@@ -99,7 +100,7 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 
 ```bash
 orca plugin validate .
-orca plugin test .        # 24 条：队列状态机、全文补读、通知取尾部、去查看、面板
+orca plugin test .        # 25 条：队列状态机、全文补读、通知取尾部、去查看、状态栏、面板
 orca plugin check .       # 渲染 3 个场景并报运行时错误
 orca plugin types .       # 写 .orca/types（tsconfig 继承它）
 orca plugin dev watch .   # 载入本文件夹，实时看日志与热重载
