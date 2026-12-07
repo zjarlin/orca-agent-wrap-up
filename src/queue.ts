@@ -54,6 +54,7 @@ function readItems(raw: unknown): WrapUpItem[] {
       workspace: typeof item.workspace === 'string' ? item.workspace : null,
       workspaceId: typeof item.workspaceId === 'string' ? item.workspaceId : null,
       terminalId: typeof item.terminalId === 'string' ? item.terminalId : null,
+      worktreeId: typeof item.worktreeId === 'string' ? item.worktreeId : null,
       repoPath: typeof item.repoPath === 'string' ? item.repoPath : null,
       signal: item.signal === 'needs-person' ? 'needs-person' : 'done',
       outcome: typeof item.outcome === 'string' ? item.outcome : null,
@@ -108,13 +109,36 @@ export function bareId(raw: string | null | undefined): string {
   return (raw ?? '').replace(/^orca_session_id:/i, '').replace(/^chat:/i, '').trim().toLowerCase()
 }
 
-/** `agent list` gives a worktree as `<uuid>::<absolute path>`; keep the path half. */
+/**
+ * How `agent list` names where a session lives. Two shapes exist and both matter:
+ * - a Git worktree, `<repoId>::<absolute path>`
+ * - a folder workspace, `folder:<uuid>` — the id *is* the workspace id, there is no path.
+ */
 export function worktreePath(agent: Pick<CliAgent, 'worktreeId'>): string | null {
   const raw = agent.worktreeId
   if (!raw) return null
   const at = raw.indexOf('::')
   const path = at >= 0 ? raw.slice(at + 2) : raw
   return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) ? path : null
+}
+
+/**
+ * The workspace id a session's `worktreeId` already carries, for the shapes where it is one:
+ * `folder:<uuid>` and `<repoId>::<path>` are both what `workspace.list` calls `id`. Returns null
+ * for anything that is only a name or a bare path, which needs a lookup instead.
+ */
+export function workspaceIdOf(agent: { worktreeId?: string | null }): string | null {
+  const raw = (agent.worktreeId ?? '').trim()
+  if (!raw) return null
+  if (/^folder:[0-9a-fA-F-]{8,}$/.test(raw)) return raw
+  const at = raw.indexOf('::')
+  if (at < 0) return null
+  const path = raw.slice(at + 2)
+  // Orca ids keep the path as it was registered; drop a trailing slash so `/repo/` and `/repo`
+  // name the same workspace instead of asking the host for one that does not exist.
+  const trimmed = path.length > 1 ? path.replace(/[\\/]+$/, '') : path
+  if (!trimmed.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(trimmed)) return null
+  return `${raw.slice(0, at)}::${trimmed}`
 }
 
 export function isHidden(workspace: string | null, hidden: readonly string[]): boolean {
@@ -211,6 +235,7 @@ export function reconcile(
       workspace: agent.workspace ?? null,
       workspaceId: null,
       terminalId: null,
+      worktreeId: agent.worktreeId ?? null,
       repoPath: worktreePath(agent),
       signal,
       outcome: null,

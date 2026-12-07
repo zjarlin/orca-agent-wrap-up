@@ -16,6 +16,7 @@ function snapshot(over: Partial<WrapUpSnapshot> = {}): WrapUpSnapshot {
         workspaceId: null,
         terminalId: null,
         repoPath: null,
+        worktreeId: 'folder:370315df-6196-43f8-9849-f6a7761ea13d',
         signal: 'done',
         outcome: null,
         reply: '改好了，测试通过。',

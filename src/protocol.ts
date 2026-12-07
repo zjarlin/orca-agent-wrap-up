@@ -15,6 +15,8 @@ export type WrapUpItem = {
   terminalId: string | null
   /** The checked-out path from `agent list` (`<uuid>::<path>`), used to resolve `workspaceId`. */
   repoPath: string | null
+  /** `agent list`'s `worktreeId` verbatim: `<repoId>::<path>` or `folder:<uuid>`. */
+  worktreeId: string | null
   /** `done` = the agent finished a turn; `blocked`/`waiting` = it needs a person. */
   signal: 'done' | 'needs-person'
   /** Why the turn ended, for `done` when Orca reported it. */

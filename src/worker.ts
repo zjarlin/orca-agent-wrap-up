@@ -18,6 +18,7 @@ import {
   restoreCard,
   snapshotOf,
   withFullReply,
+  workspaceIdOf,
   type QueueState
 } from './queue'
 
@@ -249,42 +250,63 @@ export default function activate(orca: OrcaWorkerApi): void {
    * Best effort: a failure just leaves the card without a jump target.
    */
   async function resolvePlaces(target: QueueState): Promise<void> {
-    // Every refresh calls this; once each card knows its workspace there is nothing left to ask.
-    if (target.items.every((item) => item.workspaceId)) return
-    let bySession = new Map<string, { workspaceId: string | null; terminalId: string | null }>()
-    try {
-      const answer = await orca.host.call('agents.list', {})
-      for (const row of answer.agents) {
-        const key = bareSessionId(row.sessionId)
-        if (!key) continue
-        const previous = bySession.get(key)
-        bySession.set(key, {
-          workspaceId: previous?.workspaceId ?? null,
-          terminalId: row.terminalId ?? previous?.terminalId ?? null
-        })
-      }
-    } catch {
-      bySession = new Map()
-    }
-    let byPath = new Map<string, string>()
-    try {
-      const listed = await orca.host.call('workspace.list', {})
-      byPath = new Map(listed.workspaces.map((row) => [row.path.replace(/\/+$/, ''), row.id]))
-    } catch {
-      byPath = new Map()
-    }
-    for (const item of target.items) {
-      const place = bySession.get(item.sessionId)
-      if (place?.workspaceId) item.workspaceId = place.workspaceId
-      if (place && !item.terminalId) item.terminalId = place.terminalId
-    }
+    // Every refresh calls this; once each card knows where it lives there is nothing to ask.
+    if (target.items.every((item) => item.workspaceId && item.terminalId)) return
+
+    // `agent list`'s worktreeId is already a workspace id for both shapes Orca uses, so most
+    // cards need no lookup at all.
     for (const item of target.items) {
       if (item.workspaceId) continue
-      const path = item.repoPath
-      if (!path) continue
-      const key = path.replace(/\/+$/, '')
-      const id = byPath.get(key)
+      const id = workspaceIdOf({ worktreeId: item.worktreeId })
       if (id) item.workspaceId = id
+    }
+
+    // Terminals per session come from the host, which only lists the ones it can see; ask once
+    // per workspace the cards actually name rather than only the focused one.
+    if (target.items.some((item) => !item.terminalId)) {
+      const workspaces = new Set(
+        target.items.map((item) => item.workspaceId).filter((id): id is string => typeof id === 'string')
+      )
+      for (const workspaceId of workspaces) {
+        try {
+          const answer = await orca.host.call('agents.list', { workspaceId })
+          for (const row of answer.agents) {
+            const key = bareSessionId(row.sessionId)
+            if (!key || !row.terminalId) continue
+            const item = target.items.find((entry) => entry.sessionId === key)
+            if (item && !item.terminalId) item.terminalId = row.terminalId
+          }
+        } catch {
+          // Older host, or that workspace closed meanwhile.
+        }
+      }
+      try {
+        const focused = await orca.host.call('agents.list', {})
+        for (const row of focused.agents) {
+          const key = bareSessionId(row.sessionId)
+          if (!key || !row.terminalId) continue
+          const item = target.items.find((entry) => entry.sessionId === key)
+          if (item && !item.terminalId) item.terminalId = row.terminalId
+        }
+      } catch {
+        // Best effort only.
+      }
+    }
+
+    // Anything still unresolved: match the path half against `workspace.list`.
+    if (target.items.some((item) => !item.workspaceId)) {
+      let byPath = new Map<string, string>()
+      try {
+        const listed = await orca.host.call('workspace.list', {})
+        byPath = new Map(listed.workspaces.map((row) => [row.path.replace(/\/+$/, ''), row.id]))
+      } catch {
+        byPath = new Map()
+      }
+      for (const item of target.items) {
+        if (item.workspaceId || !item.repoPath) continue
+        const id = byPath.get(item.repoPath.replace(/\/+$/, ''))
+        if (id) item.workspaceId = id
+      }
     }
   }
 

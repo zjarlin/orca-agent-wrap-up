@@ -11,6 +11,7 @@ import {
   restoreCard,
   withFullReply,
   worktreePath,
+  workspaceIdOf,
   bareId,
   isHidden
 } from './queue'
@@ -134,6 +135,21 @@ test('worktree ids give up their path half', () => {
   assert.equal(worktreePath({ worktreeId: '/repo' }), '/repo')
   assert.equal(worktreePath({ worktreeId: '53b693c4::main' }), null)
   assert.equal(worktreePath({}), null)
+})
+
+test('folder workspaces name themselves; worktrees normalise their path', () => {
+  // Real ids from a desktop host: a folder workspace, and a repo worktree.
+  assert.equal(
+    workspaceIdOf({ worktreeId: 'folder:370315df-6196-43f8-9849-f6a7761ea13d' }),
+    'folder:370315df-6196-43f8-9849-f6a7761ea13d'
+  )
+  assert.equal(workspaceIdOf({ worktreeId: 'bf333448-6b12-4350-b8a1-7300dfcf2759::/Users/zjarlin' }),
+    'bf333448-6b12-4350-b8a1-7300dfcf2759::/Users/zjarlin')
+  assert.equal(workspaceIdOf({ worktreeId: 'bf333448::/repo/' }), 'bf333448::/repo', 'trailing slash trimmed')
+  assert.equal(workspaceIdOf({ worktreeId: 'bf333448::C:\\repo\\' }), 'bf333448::C:\\repo', 'windows path kept')
+  assert.equal(workspaceIdOf({ worktreeId: 'main' }), null, 'a bare name needs a lookup')
+  assert.equal(workspaceIdOf({ worktreeId: 'bf333448::main' }), null, 'a branch is not a path')
+  assert.equal(workspaceIdOf({}), null)
 })
 
 test('session ids normalise to one bare form', () => {

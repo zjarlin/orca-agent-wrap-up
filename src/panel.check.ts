@@ -21,6 +21,7 @@ const card = {
   workspaceId: null,
   terminalId: null,
   repoPath: null,
+  worktreeId: 'folder:370315df-6196-43f8-9849-f6a7761ea13d',
   signal: 'done' as const,
   outcome: null,
   reply: '改好了，三条路径都验过，测试全绿。',

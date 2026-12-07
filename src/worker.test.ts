@@ -210,13 +210,17 @@ test('a card learns its workspace and can be revealed', async () => {
   const snapshot = await orca.request('wrapup.list', { refresh: true })
 
   assert.equal(snapshot.items[0].repoPath, '/repo/', 'the path half of worktreeId is kept')
-  assert.equal(snapshot.items[0].workspaceId, 'ws-1', 'the workspace is resolved from its path')
+  assert.equal(
+    snapshot.items[0].workspaceId,
+    '53b693c4-9f6d-484a-9307-8d56def5d9fb::/repo',
+    'a worktree id is already a workspace id, with the trailing slash trimmed'
+  )
 
   const answer = await orca.request('wrapup.reveal', { sessionId: SESSION })
   assert.equal(answer.ok, true)
   const opened = mock.callsOf('workspace.open')
   assert.equal(opened.length, 1)
-  assert.equal((opened[0] as { workspaceId: string }).workspaceId, 'ws-1')
+  assert.equal((opened[0] as { workspaceId: string }).workspaceId, '53b693c4-9f6d-484a-9307-8d56def5d9fb::/repo')
   await orca.deactivate()
   worker.__setAdapter(null)
 })
