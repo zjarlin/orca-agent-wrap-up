@@ -42,20 +42,34 @@ export type CliAdapter = {
 }
 
 /**
- * Resolve the CLI the way Orca itself does: the environment Orca gives its own sessions first,
- * then the desktop app's bundled binary, then the usual install locations.
+ * Every place the CLI may be, in the order Orca itself would find it: the binary the session
+ * names, then the bundled one under the running app, then the usual install locations.
+ *
+ * `ORCA_CLI_COMMAND` comes first because it is the CLI of the *session's* own app: after an
+ * in-place auto-update the path under `/Applications` is a new file, and a plugin that resolved
+ * the old one once would keep spawning a name that no longer exists.
  */
-export function resolveOrcaExecutable(): string | null {
-  const fromEnv = process.env.ORCA_CLI_COMMAND
-  if (fromEnv && existsSync(fromEnv)) return fromEnv
-  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath
+export function candidateExecutables(): string[] {
   const candidates: string[] = []
+  const fromEnv = process.env.ORCA_CLI_COMMAND
+  if (fromEnv && fromEnv.trim() !== '') candidates.push(fromEnv)
+  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath
   if (resourcesPath) {
     candidates.push(path.join(resourcesPath, 'bin', process.platform === 'win32' ? 'orca.exe' : 'orca'))
   }
-  if (process.platform === 'darwin') candidates.push('/Applications/Orca.app/Contents/Resources/bin/orca')
+  if (process.platform === 'darwin') {
+    candidates.push('/Applications/Orca.app/Contents/Resources/bin/orca')
+    // A different install location (a second account, `~/Applications`, a mounted image).
+    const home = process.env.HOME
+    if (home) candidates.push(path.join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca'))
+  }
   candidates.push('/usr/local/bin/orca', '/opt/homebrew/bin/orca')
-  for (const candidate of candidates) if (existsSync(candidate)) return candidate
+  return [...new Set(candidates)]
+}
+
+/** The first candidate that is on disk right now, or null. */
+export function resolveOrcaExecutable(): string | null {
+  for (const candidate of candidateExecutables()) if (existsSync(candidate)) return candidate
   return null
 }
 
@@ -76,11 +90,33 @@ export function formatSessionRef(sessionId: string): string {
   return BARE_ID.test(clean) ? `orca_session_id:${clean}` : clean
 }
 
-export function createCliAdapter(timeoutMs = 20_000): CliAdapter {
-  const exe = resolveOrcaExecutable()
+export function createCliAdapter(
+  timeoutMs = 20_000,
+  /** Injectable so a test can see the re-resolution without touching a real Orca. */
+  resolve: () => string | null = resolveOrcaExecutable
+): CliAdapter {
+  /**
+   * Resolved per call, not once per worker. An in-place update, a moved app or a temporarily
+   * missing bundle must not leave the worker spawning a path that is gone — that failure surfaced
+   * as `spawn /Applications/Orca.app/.../orca ENOENT` and froze the panel until a restart.
+   * A path that still exists is reused, so the common case costs one `existsSync`.
+   */
+  let current: string | null = null
+  function executable(): string | null {
+    if (current && existsSync(current)) return current
+    current = resolve()
+    return current
+  }
 
   function run(args: string[], timeout = timeoutMs): Promise<RunResult> {
-    if (!exe) return Promise.resolve({ ok: false, result: null, error: '没有找到 orca CLI' })
+    const exe = executable()
+    if (!exe) {
+      return Promise.resolve({
+        ok: false,
+        result: null,
+        error: '没有找到 orca CLI（Orca 可能正在更新或不在 /Applications）'
+      })
+    }
     return new Promise((resolve) => {
       execFile(
         exe,
@@ -103,9 +139,18 @@ export function createCliAdapter(timeoutMs = 20_000): CliAdapter {
             return
           }
           if (error) {
-            const typed = error as { message?: string }
+            const typed = error as { message?: string; code?: string }
+            // The binary vanished between the check and the spawn (an update replacing the
+            // bundle). Drop the cached path so the next call resolves it again, and say so.
+            if (typed.code === 'ENOENT') current = null
             const message = (stderr || typed.message || '').trim()
-            resolve({ ok: false, result: null, error: message.slice(0, 400) || 'orca CLI 调用失败' })
+            resolve({
+              ok: false,
+              result: null,
+              error: typed.code === 'ENOENT'
+                ? '找不到 orca CLI（Orca 可能正在更新）；下次刷新会重新找一次'
+                : message.slice(0, 400) || 'orca CLI 调用失败'
+            })
             return
           }
           resolve({ ok: true, result: parsed })
@@ -115,7 +160,9 @@ export function createCliAdapter(timeoutMs = 20_000): CliAdapter {
   }
 
   return {
-    available: exe !== null,
+    get available() {
+      return executable() !== null
+    },
     async listAgents() {
       const answer = await run(['agent', 'list', '--json'])
       if (!answer.ok) throw new Error(answer.error ?? '读取 agent 列表失败')

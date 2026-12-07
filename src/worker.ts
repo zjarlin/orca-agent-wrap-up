@@ -5,7 +5,7 @@
 // `orca agent list` / `agent read` / `agent send` are Orca's own supported commands, so the worker
 // runs them as the person would.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { createCliAdapter, type CliAdapter, type CliAgent, type CliEntry } from './orcaCli'
+import { candidateExecutables, createCliAdapter, type CliAdapter, type CliAgent, type CliEntry } from './orcaCli'
 import type { WrapUpItem, WrapUpSettings } from './protocol'
 import {
   askForm,
@@ -236,7 +236,16 @@ export default function activate(orca: OrcaWorkerApi): void {
         return
       }
       if (!cli.available) {
-        error = '没有找到 orca CLI'
+        // Usually an in-place update that has not finished replacing the bundle yet. The next
+        // poll looks again, so this clears itself instead of needing a restart.
+        error = '找不到 orca CLI（Orca 可能正在更新或不在 /Applications）；稍后会自动重试'
+        try {
+          // One line per outage, not per poll: this is what makes a `spawn … ENOENT` report
+          // traceable to an update instead of looking like a broken plugin.
+          orca.log('orca CLI 不在这些位置：' + candidateExecutables().join(', '))
+        } catch {
+          // Logging is a nicety.
+        }
         refreshedAt = Date.now()
         if (push) publish()
         return

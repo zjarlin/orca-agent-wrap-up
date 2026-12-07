@@ -35,9 +35,12 @@
    - **归档**：只是把卡片从队列拿走，不碰会话本身；归档列表里可以「放回」。
 6. **去查看**：卡片右上角按 `workspace.list` / `agents.list` 解析出的位置，直接
    `workspace.open` + `terminal.focus` 跳到那个会话，不用自己去找是哪一栏。
-7. **状态栏跟着变**：`0` 时是 `收尾` + 勾；有待处理时是 `收尾 N` + 铃，其中有人等你拍板时转
+7. **CLI 路径每次调用重解析（v0.4.1）**：Orca 原地更新时 `/Applications/Orca.app` 会被整包换掉，
+   15:53 那次更新后旧路径消失，插件就印了 `spawn …/orca ENOENT` 并且一直坏到重启。现在每次调用都确认
+   路径还在，`ENOENT` 立即清缓存，下一次轮询（20 秒）自己找回来；找不到时日志会列出试过的四个位置。
+8. **状态栏跟着变**：`0` 时是 `收尾` + 勾；有待处理时是 `收尾 N` + 铃，其中有人等你拍板时转
    `warning` 色。点一下（或 `Mod+Alt+U`）开面板。
-8. **持久化**：队列在插件自己的 `storage` 里，重启 Orca 仍在。
+9. **持久化**：队列在插件自己的 `storage` 里，重启 Orca 仍在。
 
 ## 安装
 
@@ -99,6 +102,10 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 - 桌面通知的 `body` 上限 1000 字、`title` 上限 120 字，这是 Orca host 的 schema 限制，
   不是插件的取舍；要读全文就点开卡片。
 - 「去查看」走 `workspace.open` + `terminal.focus`，不会把 Orca 窗口提到前台（Orca 明确不这么做）。
+- **面板红字「找不到 orca CLI」**：说明 `/Applications/Orca.app/Contents/Resources/bin/orca`
+  此刻不在盘上（通常是 Orca 正在原地更新，或应用被移到别处）。v0.4.1 起不需要重启插件：
+  每 20 秒的轮询会重新解析一次，日志会列出试过的位置。仍然不行就 `orca plugin logs --plugin
+  zjarlin.agent-wrap-up` 看那一行，再确认 `orca --version` 能不能跑。
 - **终端型 agent 不支持续发**：`orca agent send` 只收 chat，`orca terminal send` 明令禁止
   往 agent 的输入框里打字。这类卡片只提供「去查看」与「归档」，不会假装能发。
 
@@ -111,7 +118,7 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 
 ```bash
 orca plugin validate .
-orca plugin test .        # 45 条：队列状态机、全文补读、通知取尾部、去查看、状态栏、面板、窗口协议与决策路由
+orca plugin test .        # 49 条：队列状态机、全文补读、通知取尾部、去查看、状态栏、面板、窗口协议与决策路由
 orca plugin check .       # 渲染 4 个场景并报运行时错误
 orca plugin types .       # 写 .orca/types（tsconfig 继承它）
 orca plugin dev watch .   # 载入本文件夹，实时看日志与热重载
