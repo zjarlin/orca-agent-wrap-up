@@ -16,12 +16,17 @@ import {
   removeCard,
   restoreCard,
   snapshotOf,
+  withFullReply,
   type QueueState
 } from './queue'
 
 const QUEUE_KEY = 'wrapup-queue-v1'
 const SETTINGS_KEY = 'wrapup-settings-v1'
 const POLL_INTERVAL_MS = 20_000
+/** How much of the closing answer a desktop notification carries. */
+const NOTIFY_CHARS = 900
+/** Orca refuses a notification body over 1000 characters and a title over 120. */
+const NOTIFY_TITLE_CHARS = 110
 const DEBOUNCE_MS = 600
 
 export const DEFAULT_SETTINGS: WrapUpSettings = {
@@ -184,6 +189,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         now: Date.now()
       })
       state = next
+      await resolvePlaces(state)
+      // `agent list` cuts the reply at 200 characters; read the rest so the card and the
+      // notification carry the actual last answer, not a teaser.
+      await fillFullReplies(added)
       refreshedAt = Date.now()
       // Only a run that actually applied "ignore existing" ends the first-run window; until then
       // a settings change can still let the next read show the queue.
@@ -196,13 +205,92 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /**
+   * Ask Orca for the workspace and terminal a session lives in, so a card can offer "去查看".
+   * Best effort: a failure just leaves the card without a jump target.
+   */
+  async function resolvePlaces(target: QueueState): Promise<void> {
+    // Every refresh calls this; once each card knows its workspace there is nothing left to ask.
+    if (target.items.every((item) => item.workspaceId)) return
+    let bySession = new Map<string, { workspaceId: string | null; terminalId: string | null }>()
+    try {
+      const answer = await orca.host.call('agents.list', {})
+      for (const row of answer.agents) {
+        const key = bareSessionId(row.sessionId)
+        if (!key) continue
+        const previous = bySession.get(key)
+        bySession.set(key, {
+          workspaceId: previous?.workspaceId ?? null,
+          terminalId: row.terminalId ?? previous?.terminalId ?? null
+        })
+      }
+    } catch {
+      bySession = new Map()
+    }
+    let byPath = new Map<string, string>()
+    try {
+      const listed = await orca.host.call('workspace.list', {})
+      byPath = new Map(listed.workspaces.map((row) => [row.path.replace(/\/+$/, ''), row.id]))
+    } catch {
+      byPath = new Map()
+    }
+    for (const item of target.items) {
+      const place = bySession.get(item.sessionId)
+      if (place?.workspaceId) item.workspaceId = place.workspaceId
+      if (place && !item.terminalId) item.terminalId = place.terminalId
+    }
+    for (const item of target.items) {
+      if (item.workspaceId) continue
+      const path = item.repoPath
+      if (!path) continue
+      const key = path.replace(/\/+$/, '')
+      const id = byPath.get(key)
+      if (id) item.workspaceId = id
+    }
+  }
+
+  /** Read the whole last reply for cards that only have the 200-character list preview. */
+  async function fillFullReplies(added: readonly WrapUpItem[]): Promise<void> {
+    const fresh = added.filter((item) => !item.replyFull && item.kind === 'chat')
+    // New cards first; when there are none, backfill older cards a few at a time.
+    const pending = (fresh.length > 0 ? fresh : state.items.filter((item) => !item.replyFull && item.kind === 'chat')).slice(
+      0,
+      fresh.length > 0 ? 5 : 2
+    )
+    if (pending.length === 0) return
+    for (const item of pending) {
+      try {
+        const entries = await cli.readEntries(item.sessionId, 40)
+        const text = lastAssistantText(entries)
+        // The caller persists immediately after, so one write covers both.
+        if (text) state = withFullReply(state, item.sessionId, text)
+      } catch {
+        // Keep the preview; the card's 载入全文 still works.
+      }
+    }
+  }
+
+  /** The last paragraph a notification can show: the reply's tail, not its opening. */
+  function tailFor(body: string, max: number): string {
+    const clean = body.replace(/\r\n/g, '\n').trim()
+    if (clean.length <= max) return clean
+    const slice = clean.slice(clean.length - max)
+    const boundary = Math.max(slice.indexOf('\n'), slice.indexOf(' '))
+    const cut = boundary >= 0 && boundary < max * 0.4 ? slice.slice(boundary + 1) : slice
+    return `…${cut.trim()}`
+  }
+
   async function notifyNew(added: readonly WrapUpItem[]): Promise<void> {
     try {
       if (added.length === 1) {
         const one = added[0]
+        const live = state.items.find((item) => item.sessionId === one.sessionId) ?? one
+        const text = live.replyFull ?? live.reply
+        const prefix = live.signal === 'needs-person' ? '需要你决定：' : '会话结束：'
+        const name = (live.title || '一个会话').replace(/\s+/g, ' ').trim()
         await orca.host.call('notifications.show', {
-          title: one.signal === 'needs-person' ? `需要你决定：${one.title || '一个会话'}` : `会话结束：${one.title || '一个会话'}`,
-          body: one.reply.replace(/\s+/g, ' ').slice(0, 180)
+          title: `${prefix}${name}`.slice(0, NOTIFY_TITLE_CHARS),
+          body: tailFor(text, NOTIFY_CHARS)
         })
       } else {
         await orca.host.call('notifications.show', {
@@ -216,6 +304,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     } catch {
       // Notifications are best effort.
     }
+  }
+
+  function bareSessionId(raw: string | null | undefined): string {
+    return (raw ?? '').replace(/^orca_session_id:/i, '').replace(/^chat:/i, '').trim().toLowerCase()
   }
 
   function selfSessionId(): string | null {
@@ -311,10 +403,46 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       const entries = await cli.readEntries(sessionId, 40)
       const text = lastAssistantText(entries)
-      return { text: text || '', error: text ? null : '这条会话没有可读的助手回复' }
+      if (!text) return { text: '', error: '这条会话没有可读的助手回复' }
+      // Keep it on the card: the panel may close, and this is what the notification reads.
+      state = withFullReply(state, sessionId, text)
+      await serial(persist)
+      publish()
+      return { text, error: null }
     } catch (caught) {
       return { text: '', error: caught instanceof Error ? caught.message : String(caught) }
     }
+  })
+
+  orca.panels.handle('wrapup.reveal', async ({ sessionId }) => {
+    await load()
+    const item = state.items.find((entry) => entry.sessionId === sessionId)
+    if (!item) return { ok: false, message: '这张卡片已经不在了' }
+    if (probing) return { ok: false, message: '调试环境不切换工作区' }
+    let workspaceId = item.workspaceId
+    if (!workspaceId) {
+      // Re-resolve once: the workspace may have opened after the card was made.
+      await resolvePlaces(state)
+      workspaceId = state.items.find((entry) => entry.sessionId === sessionId)?.workspaceId ?? null
+    }
+    if (!workspaceId) return { ok: false, message: '还没找到它所在的工作区，刷新一次再试' }
+    try {
+      await orca.host.call('workspace.open', { workspaceId })
+    } catch (caught) {
+      return { ok: false, message: caught instanceof Error ? caught.message : '切换工作区失败' }
+    }
+    if (item.terminalId) {
+      try {
+        await orca.host.call('terminal.focus', { terminalId: item.terminalId })
+      } catch {
+        // The workspace is already shown; focusing one pane is a nicety.
+      }
+    }
+    const current = state.items.find((entry) => entry.sessionId === sessionId)
+    if (current) current.workspaceId = workspaceId
+    await serial(persist)
+    publish()
+    return { ok: true, message: '已切到它所在的工作区' }
   })
 
   // In a test or check run the panel drives the worker; a timer would keep Node alive.

@@ -2,12 +2,12 @@
   "manifestVersion": 2,
   "id": "agent-wrap-up",
   "name": "会话收尾（Wrap-Up）",
-  "version": "0.1.0",
-  "description": "Conversations that just finished surface as cards with the tail of the reply and one decision: continue it, or archive it. Sidebar panel plus desktop notification.",
+  "version": "0.2.0",
+  "description": "A finished turn becomes a card carrying the whole last reply, with a decision: continue it, or archive it. Desktop notification shows how the reply ends.",
   "license": "MIT",
   "repository": "https://github.com/zjarlin/orca-agent-wrap-up",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.259"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -58,7 +58,7 @@
       {
         "key": "notify",
         "title": "新卡片桌面通知",
-        "description": "有会话刚结束时弹一条系统通知，正文是回复的开头。",
+        "description": "有会话刚结束时弹一条系统通知，正文取自回复的结尾（最多 900 字）。",
         "type": "boolean",
         "default": true
       },
@@ -72,7 +72,7 @@
       {
         "key": "previewChars",
         "title": "回复预览字数",
-        "description": "卡片上直接显示多少字的回复；更长的可点击「载入全文」。",
+        "description": "列表摘要保留多少字；完整回复由 agent read 补齐，不受这里限制。",
         "type": "number",
         "default": 700,
         "minimum": 120,
@@ -96,6 +96,9 @@
     },
     {
       "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
     },
     {
       "kind": "notifications:show"

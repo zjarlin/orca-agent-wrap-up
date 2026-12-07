@@ -19,10 +19,13 @@ const card = {
   title: '修一个 bug',
   workspace: 'main',
   workspaceId: null,
+  terminalId: null,
+  repoPath: null,
   signal: 'done' as const,
   outcome: null,
   reply: '改好了，三条路径都验过，测试全绿。',
   replyTruncated: false,
+  replyFull: null,
   at: 1_000,
   kind: 'chat' as const,
   queuedDraft: null

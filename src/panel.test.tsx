@@ -14,10 +14,13 @@ function snapshot(over: Partial<WrapUpSnapshot> = {}): WrapUpSnapshot {
         title: '修一个 bug',
         workspace: 'main',
         workspaceId: null,
+        terminalId: null,
+        repoPath: null,
         signal: 'done',
         outcome: null,
         reply: '改好了，测试通过。',
         replyTruncated: false,
+        replyFull: null,
         at: 1_000,
         kind: 'chat',
         queuedDraft: null
@@ -74,7 +77,7 @@ test('归档 takes the card out through the worker', async () => {
     }
   })
   const view = await mount(panel, { host })
-  await view.press({ text: '仅归档' })
+  await view.press({ text: '归档' })
   assert.deepEqual(archived, [SESSION])
   assert.ok(view.find({ text: '已归档，不再打扰' }))
   assert.deepEqual(view.errors, [])

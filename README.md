@@ -10,20 +10,24 @@
 |---|---|
 | 插件 id | `agent-wrap-up` |
 | 形态 | 右侧栏面板 + 状态栏徽标 + 桌面通知 |
-| 最低 Orca | `>=1.4.248` |
+| 最低 Orca | `>=1.4.259` |
 | 平台 | macOS / Linux / Windows（跟着 Orca 桌面端） |
 
 ## 它到底做了什么
 
 1. **监听 `agent.status.changed`**：会话从「工作中」回到 `done`（或 `blocked` / `waiting`，
    即需要你拍板）时，把它变成一张卡片。
-2. **带上最后一段回复**：先显示 `orca agent list` 给的摘要；卡片上点「载入全文」会走
-   `orca agent read` 取完整回复（Orca 的摘要本身只有 200 字）。
-3. **两个动作**：
+2. **带上最后一段回复（全文）**：`orca agent list` 只给前 200 字，所以在卡片落地的那一刻
+   还会跑一次 `orca agent read`，把整段回复存进卡片和插件存储 —— 关掉面板、重启 Orca 都还在。
+   读不到时才退回摘要，并保留「载入全文」按钮。
+3. **桌面通知带结尾而不是开头**：通知正文取回复的**末尾**（最多 900 字，超出时以 `…` 起头），
+   因为会话收尾时你要看的是结论与「要不要接着做」。
+4. **两个动作**：
    - **续发**：把你写的内容作为一条新消息 `orca agent send` 给这个会话（有 `send` 回执失败时卡片保留，方便重试）。
    - **归档**：只是把卡片从队列拿走，不碰会话本身；归档列表里可以「放回」。
-4. **持久化**：队列在插件自己的 `storage` 里，重启 Orca 仍在。
-5. **通知**：默认弹一条桌面通知，正文是回复开头（可在设置里关）。
+5. **去查看**：卡片右上角按 `workspace.list` / `agents.list` 解析出的位置，直接
+   `workspace.open` + `terminal.focus` 跳到那个会话，不用自己去找是哪一栏。
+6. **持久化**：队列在插件自己的 `storage` 里，重启 Orca 仍在。
 
 ## 安装
 
@@ -72,10 +76,14 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 
 ## 已知边界
 
-- Orca **没有**插件可调用的 modal/dialog API，所以「弹窗」由这三件套组成：
+- Orca **没有**插件可调用的 modal/dialog API（`contributes` 里只有 panels / editors / commands /
+  keybindings / statusBarItems / settings / events / hooks），所以「弹窗」由这三件套组成：
   状态栏徽标 + 桌面通知 + 右侧栏卡片。点徽标或 `Mod+Alt+U` 打开面板。
-- 「打开对话」只能靠 GUI 点击（Orca 未提供按 session 聚焦的 CLI 命令）；插件不假装能做到。
-- 终端型 agent 与 chat 型 agent 的「续发」都走 `orca agent send`；终端 agent 若拒绝，会原样显示原因。
+- 桌面通知的 `body` 上限 1000 字、`title` 上限 120 字，这是 Orca host 的 schema 限制，
+  不是插件的取舍；要读全文就点开卡片。
+- 「去查看」走 `workspace.open` + `terminal.focus`，不会把 Orca 窗口提到前台（Orca 明确不这么做）。
+- **终端型 agent 不支持续发**：`orca agent send` 只收 chat，`orca terminal send` 明令禁止
+  往 agent 的输入框里打字。这类卡片只提供「去查看」与「归档」，不会假装能发。
 
 ## 开发
 
@@ -86,7 +94,7 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 
 ```bash
 orca plugin validate .
-orca plugin test .        # 21 条：队列状态机、worker、面板
+orca plugin test .        # 24 条：队列状态机、全文补读、通知取尾部、去查看、面板
 orca plugin check .       # 渲染 3 个场景并报运行时错误
 orca plugin types .       # 写 .orca/types（tsconfig 继承它）
 orca plugin dev watch .   # 载入本文件夹，实时看日志与热重载

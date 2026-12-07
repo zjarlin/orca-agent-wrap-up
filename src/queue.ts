@@ -53,10 +53,13 @@ function readItems(raw: unknown): WrapUpItem[] {
       title: typeof item.title === 'string' ? item.title : '',
       workspace: typeof item.workspace === 'string' ? item.workspace : null,
       workspaceId: typeof item.workspaceId === 'string' ? item.workspaceId : null,
+      terminalId: typeof item.terminalId === 'string' ? item.terminalId : null,
+      repoPath: typeof item.repoPath === 'string' ? item.repoPath : null,
       signal: item.signal === 'needs-person' ? 'needs-person' : 'done',
       outcome: typeof item.outcome === 'string' ? item.outcome : null,
       reply: item.reply,
       replyTruncated: item.replyTruncated === true,
+      replyFull: typeof item.replyFull === 'string' ? item.replyFull : null,
       at: typeof item.at === 'number' && Number.isFinite(item.at) ? item.at : 0,
       kind: item.kind === 'chat' || item.kind === 'terminal' ? item.kind : 'unknown',
       queuedDraft: typeof item.queuedDraft === 'string' ? item.queuedDraft : null
@@ -79,6 +82,20 @@ export function preview(text: string, maxChars: number): { text: string; truncat
   return { text: `${cut.trimEnd()}…`, truncated: true }
 }
 
+/** Orca hands out ids both bare and as `orca_session_id:<uuid>`; the queue keeps one form. */
+export function bareId(raw: string | null | undefined): string {
+  return (raw ?? '').replace(/^orca_session_id:/i, '').replace(/^chat:/i, '').trim().toLowerCase()
+}
+
+/** `agent list` gives a worktree as `<uuid>::<absolute path>`; keep the path half. */
+export function worktreePath(agent: Pick<CliAgent, 'worktreeId'>): string | null {
+  const raw = agent.worktreeId
+  if (!raw) return null
+  const at = raw.indexOf('::')
+  const path = at >= 0 ? raw.slice(at + 2) : raw
+  return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) ? path : null
+}
+
 export function isHidden(workspace: string | null, hidden: readonly string[]): boolean {
   if (!workspace) return false
   return hidden.some((name) => name.length > 0 && workspace.includes(name))
@@ -92,14 +109,15 @@ export function candidates(
 ): Map<string, { agent: CliAgent; reply: string; truncated: boolean; signal: WrapUpItem['signal'] }> {
   const found = new Map<string, { agent: CliAgent; reply: string; truncated: boolean; signal: WrapUpItem['signal'] }>()
   for (const agent of agents) {
-    if (!agent.orcaSessionId) continue
-    if (selfSessionId && agent.orcaSessionId === selfSessionId) continue
+    const sessionId = bareId(agent.orcaSessionId)
+    if (!sessionId) continue
+    if (selfSessionId && sessionId === selfSessionId) continue
     if (agent.state !== 'done' && agent.state !== 'blocked' && agent.state !== 'waiting') continue
     if (isHidden(agent.workspace ?? null, settings.hiddenWorkspaces)) continue
     const { text, truncated } = preview(agent.lastAssistantMessage ?? '', settings.previewChars)
     // A turn that ended with nothing said is not a decision; a person needs words to answer.
     if (!text.trim()) continue
-    found.set(agent.orcaSessionId, {
+    found.set(sessionId, {
       agent,
       reply: text,
       truncated,
@@ -171,10 +189,13 @@ export function reconcile(
       title: agent.title ?? '',
       workspace: agent.workspace ?? null,
       workspaceId: null,
+      terminalId: null,
+      repoPath: worktreePath(agent),
       signal,
       outcome: null,
       reply,
       replyTruncated: truncated,
+      replyFull: null,
       at: agent.updatedAt ?? now,
       kind: agent.kind === 'chat' ? 'chat' : agent.kind === 'terminal' ? 'terminal' : 'unknown',
       queuedDraft: null
@@ -226,6 +247,16 @@ export function restoreCard(state: QueueState, sessionId: string): QueueState {
   if (state.items.some((entry) => entry.sessionId === sessionId)) return { ...state, archived }
   const items = [item, ...state.items].sort((a, b) => b.at - a.at)
   return { ...state, items, archived }
+}
+
+/** Record the whole reply `orca agent read` returned for a card, keeping the preview fields. */
+export function withFullReply(state: QueueState, sessionId: string, text: string): QueueState {
+  const clean = text.replace(/\r\n/g, '\n').trim()
+  if (!clean) return state
+  const items = state.items.map((item) =>
+    item.sessionId === sessionId ? { ...item, replyFull: clean, replyTruncated: false } : item
+  )
+  return { ...state, items }
 }
 
 export function withDraft(state: QueueState, sessionId: string, draft: string | null): QueueState {

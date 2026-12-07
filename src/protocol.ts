@@ -11,6 +11,10 @@ export type WrapUpItem = {
   workspace: string | null
   /** The workspace id `workspace.list` gives it, for "open workspace". */
   workspaceId: string | null
+  /** The terminal Orca runs this session in, so "去查看" can focus its pane. */
+  terminalId: string | null
+  /** The checked-out path from `agent list` (`<uuid>::<path>`), used to resolve `workspaceId`. */
+  repoPath: string | null
   /** `done` = the agent finished a turn; `blocked`/`waiting` = it needs a person. */
   signal: 'done' | 'needs-person'
   /** Why the turn ended, for `done` when Orca reported it. */
@@ -19,6 +23,11 @@ export type WrapUpItem = {
   reply: string
   /** True when `reply` was truncated and the panel should load the full text. */
   replyTruncated: boolean
+  /**
+   * The whole last assistant message, read with `orca agent read` the moment the turn ended.
+   * `orca agent list` only keeps its first 200 characters, which is not enough to decide with.
+   */
+  replyFull: string | null
   /** When Orca saw the agent in this state (ms). */
   at: number
   /** Where the session is listed. */
@@ -77,6 +86,8 @@ declare module 'orca' {
     }
     /** Reads the full last reply; the card only carries a preview. */
     'wrapup.replyDetail': { input: { sessionId: string }; output: { text: string; error: string | null } }
+    /** Shows the session's workspace and focuses its terminal, the way clicking it does. */
+    'wrapup.reveal': { input: { sessionId: string }; output: DecisionResult }
   }
   interface PluginPanelEvents {
     /** Posted after the queue or its settings change. */

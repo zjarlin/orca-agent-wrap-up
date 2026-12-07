@@ -8,15 +8,21 @@ beforeEach(() => {
   worker.__setAdapter(null)
 })
 
-function fakeCli(agents: CliAgent[], detail = '完整回复') {
+/**
+ * A stand-in for Orca's CLI. `agent read` answers with the same last assistant text `agent list`
+ * showed, which is what the real one does — only untruncated.
+ */
+function fakeCli(agents: CliAgent[], detail?: string) {
   const calls: { send?: { sessionId: string; text: string } } = {}
   const adapter: CliAdapter = {
     available: true,
     async listAgents() {
       return agents
     },
-    async readEntries(_sessionId: string, _limit: number): Promise<CliEntry[]> {
-      return [{ kind: 'message', role: 'assistant', text: detail }]
+    async readEntries(sessionId: string, _limit: number): Promise<CliEntry[]> {
+      const agent = agents.find((entry) => entry.orcaSessionId === sessionId)
+      const text = detail ?? agent?.lastAssistantMessage ?? '完整回复'
+      return [{ kind: 'message', role: 'assistant', text }]
     },
     async send(sessionId: string, text: string) {
       calls.send = { sessionId, text }
@@ -124,6 +130,93 @@ test('a notification carries the tail of the reply', async () => {
   const params = sent[0] as { title: string; body: string }
   assert.ok(params.title.includes('修一个 bug'))
   assert.ok(params.body.includes('三条路径都验过了'))
+  await orca.deactivate()
+  worker.__setAdapter(null)
+})
+
+test('a long reply is read in full, and the notification carries its ending', async () => {
+  const opening = 'A'.repeat(200) // what `agent list` keeps
+  const full = `${opening}\n\n## 结论\n\n三条路径都验过，测试全绿，可以合并。`
+  const cli = fakeCli([done({ lastAssistantMessage: opening })], full)
+  worker.__setAdapter(cli.adapter)
+  const mock = host()
+  const orca = await mountWorker(worker, { host: mock })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  const snapshot = await orca.request('wrapup.list', { refresh: true })
+
+  assert.equal(snapshot.items.length, 1)
+  assert.equal(snapshot.items[0].replyFull, full, 'the card keeps the whole reply')
+  assert.equal(snapshot.items[0].replyTruncated, false, 'and no longer asks for 载入全文')
+  assert.equal(
+    (await orca.request('wrapup.list', {})).items[0].replyFull,
+    full,
+    'and it is persisted, so a reopened panel still has it'
+  )
+
+  const params = mock.callsOf('notifications.show')[0] as { title: string; body: string }
+  assert.ok(params.body.includes('可以合并'), 'the notification ends where the reply ends')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+})
+
+test('the notification reads the ending, not the opening, of a long reply', async () => {
+  const opening = `开头标记${'甲'.repeat(1_200)}`
+  const ending = `${'乙'.repeat(1_200)}收尾标记`
+  const full = `${opening}${ending}`
+  const cli = fakeCli([done({ lastAssistantMessage: full.slice(0, 200) })], full)
+  worker.__setAdapter(cli.adapter)
+  const mock = host()
+  const orca = await mountWorker(worker, { host: mock })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  await orca.request('wrapup.list', { refresh: true })
+  const body = (mock.callsOf('notifications.show')[0] as { body: string }).body
+  assert.ok(!body.includes('开头标记'), 'the opening is not what the person is told about')
+  assert.ok(body.includes('收尾标记'), 'the last line of the reply is')
+  assert.ok(body.length <= 901, 'and the notification stays within its budget')
+  assert.ok(body.startsWith('…'), 'a cut body says it was cut')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+})
+
+test('a card learns its workspace and can be revealed', async () => {
+  const cli = fakeCli([done({ worktreeId: '53b693c4-9f6d-484a-9307-8d56def5d9fb::/repo/' })])
+  worker.__setAdapter(cli.adapter)
+  const mock = mockHost({
+    capabilities: ['storage:own', 'agent:read', 'notifications:show', 'settings:own', 'workspace:read', 'workspace:write'],
+    results: {
+      'workspace.readContext': null,
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-1',
+            kind: 'folder',
+            name: 'main',
+            project: null,
+            projectId: null,
+            path: '/repo',
+            branch: 'main',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      },
+      'agents.list': { agents: [] },
+      'workspace.open': { opened: true },
+      'terminal.focus': { focused: true }
+    }
+  })
+  const orca = await mountWorker(worker, { host: mock })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  const snapshot = await orca.request('wrapup.list', { refresh: true })
+
+  assert.equal(snapshot.items[0].repoPath, '/repo/', 'the path half of worktreeId is kept')
+  assert.equal(snapshot.items[0].workspaceId, 'ws-1', 'the workspace is resolved from its path')
+
+  const answer = await orca.request('wrapup.reveal', { sessionId: SESSION })
+  assert.equal(answer.ok, true)
+  const opened = mock.callsOf('workspace.open')
+  assert.equal(opened.length, 1)
+  assert.equal((opened[0] as { workspaceId: string }).workspaceId, 'ws-1')
   await orca.deactivate()
   worker.__setAdapter(null)
 })

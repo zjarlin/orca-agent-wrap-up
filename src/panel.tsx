@@ -1,4 +1,4 @@
-// The right-sidebar panel: one card per finished turn. A card shows the tail of the reply and
+// The right-sidebar panel: one card per finished turn. A card shows the last reply in full and
 // asks the one question that matters — continue it, or put it away.
 import {
   Badge,
@@ -23,7 +23,7 @@ import {
   update,
   type PanelContext
 } from 'orca'
-import type { WrapUpItem, WrapUpSettings, WrapUpSnapshot } from './protocol'
+import type { WrapUpItem, WrapUpSnapshot } from './protocol'
 import './protocol'
 
 const snapshot = atom<WrapUpSnapshot | null>(null)
@@ -32,7 +32,7 @@ const drafts = atom<Record<string, string>>({})
 const notice = atom<string | null>(null)
 const showSettings = atom<boolean>(false)
 const showArchived = atom<boolean>(false)
-/** Full replies loaded on demand, by session id. */
+/** Full replies loaded on demand, for cards whose stored text was cut. */
 const details = atom<Record<string, string>>({})
 const settingsDraft = atom<{ previewChars: string; hidden: string }>({ previewChars: '', hidden: '' })
 
@@ -103,6 +103,18 @@ async function restore(item: WrapUpItem): Promise<void> {
   set(notice, answer.message)
 }
 
+async function reveal(item: WrapUpItem): Promise<void> {
+  setBusy(item.sessionId, true)
+  try {
+    const answer = await plugin.request('wrapup.reveal', { sessionId: item.sessionId })
+    set(notice, answer.message)
+  } catch (caught) {
+    set(notice, `无法切过去：${messageOf(caught)}`)
+  } finally {
+    setBusy(item.sessionId, false)
+  }
+}
+
 async function loadDetail(item: WrapUpItem): Promise<void> {
   setBusy(item.sessionId, true)
   try {
@@ -130,6 +142,10 @@ function Card({ item }: { item: WrapUpItem }): ReturnType<typeof Box> {
   const draft = read(drafts)[item.sessionId] ?? ''
   const full = read(details)[item.sessionId]
   const title = item.title || '未命名会话'
+  const body = full ?? item.replyFull ?? item.reply
+  const cut = full === undefined && !item.replyFull && item.replyTruncated
+  const canReveal = Boolean(item.workspaceId || item.terminalId)
+
   return (
     <Box border radius="md" padding="sm" background="card" direction="column" gap="sm">
       <Row justify="between" align="center" gap="xs">
@@ -147,48 +163,68 @@ function Card({ item }: { item: WrapUpItem }): ReturnType<typeof Box> {
             ) : null}
           </Row>
         </Stack>
-        <IconButton icon="check" label="归档" tooltip="归档：不再提醒" disabled={isBusy} onPress={() => void archive(item)} />
+        {canReveal ? (
+          <IconButton
+            icon="open-external"
+            label="去查看"
+            tooltip="切到这个会话所在的工作区，并聚焦它的终端"
+            disabled={isBusy}
+            onPress={() => void reveal(item)}
+          />
+        ) : null}
       </Row>
 
-      <Box background="muted" radius="sm" padding="xs" maxHeight={220} scroll="y">
-        <Text size="sm">{full ?? item.reply}</Text>
+      <Box background="muted" radius="sm" padding="xs" maxHeight={420} scroll="y">
+        <Text size="sm">{body}</Text>
       </Box>
 
-      {item.replyTruncated && full === undefined ? (
+      {cut ? (
         <Row justify="start">
-          <Button
-            variant="ghost"
-            size="xs"
-            icon="file-text"
-            disabled={isBusy}
-            onPress={() => void loadDetail(item)}
-          >
+          <Button variant="ghost" size="xs" icon="file-text" disabled={isBusy} onPress={() => void loadDetail(item)}>
             载入全文
           </Button>
         </Row>
       ) : null}
 
-      <Textarea
-        label="续发内容"
-        labelHidden
-        rows={2}
-        value={draft}
-        placeholder="写一句让它接着做…（Cmd/Ctrl+Enter 发送）"
-        disabled={isBusy}
-        onChange={(value) => update(drafts, (current) => ({ ...current, [item.sessionId]: value }))}
-        onSubmit={() => void sendReply(item)}
-      />
+      {item.kind === 'terminal' ? (
+        <Callout tone="neutral" icon="terminal">
+          <Text size="xs">终端里的会话只能在它自己的终端里回复：Orca 不允许插件往 agent 的输入框里打字。</Text>
+        </Callout>
+      ) : (
+        <Textarea
+          label="续发内容"
+          labelHidden
+          rows={2}
+          value={draft}
+          placeholder="写一句让它接着做…（Cmd/Ctrl+Enter 发送）"
+          disabled={isBusy}
+          onChange={(value) => update(drafts, (current) => ({ ...current, [item.sessionId]: value }))}
+          onSubmit={() => void sendReply(item)}
+        />
+      )}
       <Row justify="between" align="center" gap="xs">
         <Text muted size="xs">
-          {item.kind === 'chat' ? '会话会排在当前回合之后' : '终端会话通过 orchestration 发送'}
+          {item.kind === 'terminal' ? '点「去查看」跳到那个终端' : '续发排在当前回合之后'}
         </Text>
         <Row gap="xs">
           <Button variant="ghost" size="xs" disabled={isBusy} onPress={() => void archive(item)}>
-            仅归档
+            归档
           </Button>
-          <Button tone="accent" size="xs" icon="next" disabled={isBusy} onPress={() => void sendReply(item)}>
-            续发
-          </Button>
+          {item.kind === 'terminal' ? (
+            <Button
+              tone="accent"
+              size="xs"
+              icon="open-external"
+              disabled={isBusy || !canReveal}
+              onPress={() => void reveal(item)}
+            >
+              去查看
+            </Button>
+          ) : (
+            <Button tone="accent" size="xs" icon="next" disabled={isBusy} onPress={() => void sendReply(item)}>
+              续发
+            </Button>
+          )}
         </Row>
       </Row>
     </Box>
@@ -202,28 +238,35 @@ function Settings(): ReturnType<typeof Stack> {
   const { settings } = current
   return (
     <Stack gap="sm">
-      <Switch
-        label="有新卡片时弹桌面通知"
-        checked={settings.notify}
-        onChange={(checked) => void saveSettings({ notify: checked })}
-      />
-      <Field label="忽略插件启动前已经结束的会话" description="开启后，只有新结束的回合会进队列；历史会话不会一次性涌入。">
+      <Field label="有新卡片时弹桌面通知" description="通知正文取自回复的结尾，不是开头。">
+        <Switch
+          label="有新卡片时弹桌面通知"
+          checked={settings.notify}
+          onChange={(checked) => void saveSettings({ notify: checked })}
+        />
+      </Field>
+      <Field
+        label="忽略插件启动前已经结束的会话"
+        description="开启后，只有新结束的回合会进队列；历史会话不会一次性涌入。"
+      >
         <Switch
           label="忽略插件启动前已经结束的会话"
           checked={settings.ignoreExisting}
           onChange={(checked) => void saveSettings({ ignoreExisting: checked })}
         />
       </Field>
-      <Input
-        label="回复预览字数"
-        type="text"
-        value={draft.previewChars}
-        onChange={(value) => update(settingsDraft, (currentDraft) => ({ ...currentDraft, previewChars: value }))}
-        onSubmit={(value) => {
-          const parsed = Number(value)
-          if (Number.isFinite(parsed)) void saveSettings({ previewChars: parsed })
-        }}
-      />
+      <Field label="回复预览字数" description="从列表摘要里保留多少字；完整回复由 agent read 补全，不受这里限制。">
+        <Input
+          label="回复预览字数"
+          labelHidden
+          value={draft.previewChars}
+          onChange={(value) => update(settingsDraft, (currentDraft) => ({ ...currentDraft, previewChars: value }))}
+          onSubmit={(value) => {
+            const parsed = Number(value)
+            if (Number.isFinite(parsed)) void saveSettings({ previewChars: parsed })
+          }}
+        />
+      </Field>
       <Field label="忽略的工作区" description="用逗号分隔，按名称包含匹配。">
         <Input
           label="忽略的工作区"
@@ -279,12 +322,7 @@ export default function Panel() {
         </Row>
         <Row gap="xs">
           <IconButton icon="refresh" label="刷新" tooltip="重新读取 Orca" onPress={() => void load(true)} />
-          <IconButton
-            icon="settings"
-            label="设置"
-            tooltip="设置"
-            onPress={() => set(showSettings, !read(showSettings))}
-          />
+          <IconButton icon="settings" label="设置" tooltip="设置" onPress={() => set(showSettings, !read(showSettings))} />
         </Row>
       </Row>
 
@@ -329,7 +367,7 @@ export default function Panel() {
                     {item.title || item.sessionId}
                   </Text>
                   <Text muted size="xs" truncate>
-                    {item.reply.slice(0, 80)}
+                    {(item.replyFull ?? item.reply).slice(0, 80)}
                   </Text>
                 </Stack>
                 <Button variant="ghost" size="xs" icon="expand" onPress={() => void restore(item)}>
