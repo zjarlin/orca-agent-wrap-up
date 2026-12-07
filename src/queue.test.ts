@@ -4,10 +4,14 @@ import {
   candidates,
   emptyQueue,
   normalizeQueue,
+  notificationText,
   preview,
   reconcile,
   removeCard,
   restoreCard,
+  withFullReply,
+  worktreePath,
+  bareId,
   isHidden
 } from './queue'
 
@@ -105,6 +109,47 @@ test('preview cuts on a boundary and says it truncated', () => {
   const whole = preview(long, 4000)
   assert.equal(whole.truncated, false)
   assert.equal(whole.text, long)
+})
+
+test('a notification keeps the ending of the reply, cut on a boundary', () => {
+  const short = '改完了。'
+  assert.equal(notificationText(short, 900), short)
+
+  const long = `${'开场'.repeat(400)}\n\n## 结论\n\n三条路径都验过，可以合并。`
+  const cut = notificationText(long, 120)
+  assert.ok(cut.startsWith('…'))
+  assert.ok(cut.endsWith('可以合并。'), 'the final sentence survives')
+  assert.ok(cut.startsWith('…## 结论') || cut.includes('## 结论'), 'and it starts at a paragraph')
+  assert.ok(cut.length <= 121)
+})
+
+test('a notification with no boundary still ends at the reply', () => {
+  const cut = notificationText(`${'甲'.repeat(500)}乙`, 60)
+  assert.equal(cut.slice(-1), '乙')
+  assert.equal(cut.length, 61)
+})
+
+test('worktree ids give up their path half', () => {
+  assert.equal(worktreePath({ worktreeId: '53b693c4::/repo' }), '/repo')
+  assert.equal(worktreePath({ worktreeId: '/repo' }), '/repo')
+  assert.equal(worktreePath({ worktreeId: '53b693c4::main' }), null)
+  assert.equal(worktreePath({}), null)
+})
+
+test('session ids normalise to one bare form', () => {
+  assert.equal(bareId('orca_session_id:AAA-1'), 'aaa-1')
+  assert.equal(bareId('chat:aaa-1'), 'aaa-1')
+  assert.equal(bareId(' aaa-1 '), 'aaa-1')
+  assert.equal(bareId(null), '')
+})
+
+test('a full reply replaces the teaser without touching the preview', () => {
+  const listed = candidates([agent({})], null, settings)
+  const first = reconcile(emptyQueue(), listed, { ignoreExisting: false, firstRun: false, now: 1 })
+  const filled = withFullReply(first.state, agent({}).orcaSessionId, '  完整回复\n第二段  ')
+  assert.equal(filled.items[0].replyFull, '完整回复\n第二段')
+  assert.equal(filled.items[0].reply, '改好了，测试通过。', 'the preview stays what the list said')
+  assert.equal(withFullReply(filled, agent({}).orcaSessionId, '   '), filled, 'blank text changes nothing')
 })
 
 test('a corrupt stored queue reads back as an empty one', () => {

@@ -11,6 +11,7 @@ import {
   candidates,
   emptyQueue,
   normalizeQueue,
+  notificationText,
   preview,
   reconcile,
   removeCard,
@@ -308,16 +309,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  /** The last paragraph a notification can show: the reply's tail, not its opening. */
-  function tailFor(body: string, max: number): string {
-    const clean = body.replace(/\r\n/g, '\n').trim()
-    if (clean.length <= max) return clean
-    const slice = clean.slice(clean.length - max)
-    const boundary = Math.max(slice.indexOf('\n'), slice.indexOf(' '))
-    const cut = boundary >= 0 && boundary < max * 0.4 ? slice.slice(boundary + 1) : slice
-    return `…${cut.trim()}`
-  }
-
   async function notifyNew(added: readonly WrapUpItem[]): Promise<void> {
     try {
       if (added.length === 1) {
@@ -328,7 +319,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const name = (live.title || '一个会话').replace(/\s+/g, ' ').trim()
         await orca.host.call('notifications.show', {
           title: `${prefix}${name}`.slice(0, NOTIFY_TITLE_CHARS),
-          body: tailFor(text, NOTIFY_CHARS - NOTIFY_HINT.length) + NOTIFY_HINT
+          body: `${notificationText(text, NOTIFY_CHARS - NOTIFY_HINT.length)}${NOTIFY_HINT}`
         })
       } else {
         await orca.host.call('notifications.show', {

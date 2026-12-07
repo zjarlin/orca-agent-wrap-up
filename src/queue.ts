@@ -82,6 +82,27 @@ export function preview(text: string, maxChars: number): { text: string; truncat
   return { text: `${cut.trimEnd()}…`, truncated: true }
 }
 
+/**
+ * What a desktop notification can carry: the *ending* of the reply, because a finished turn is
+ * judged by its conclusion. Cut on a paragraph or sentence boundary and mark the cut, so nobody
+ * mistakes it for where the reply began.
+ */
+export function notificationText(text: string, maxChars: number): string {
+  const clean = text.replace(/\r\n/g, '\n').trim()
+  if (clean.length <= maxChars) return clean
+  let slice = clean.slice(clean.length - maxChars)
+  // Prefer starting at a paragraph, then a line, then a sentence — whichever comes soonest.
+  const limit = Math.floor(maxChars * 0.4)
+  for (const marker of ['\n\n', '\n', '。', '. ']) {
+    const at = slice.indexOf(marker)
+    if (at >= 0 && at < limit) {
+      slice = slice.slice(at + marker.length)
+      break
+    }
+  }
+  return `…${slice.trim()}`
+}
+
 /** Orca hands out ids both bare and as `orca_session_id:<uuid>`; the queue keeps one form. */
 export function bareId(raw: string | null | undefined): string {
   return (raw ?? '').replace(/^orca_session_id:/i, '').replace(/^chat:/i, '').trim().toLowerCase()
