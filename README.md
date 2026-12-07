@@ -102,7 +102,7 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 ```bash
 orca plugin validate .
 orca plugin test .        # 30 条：队列状态机、全文补读、通知取尾部、去查看、状态栏、面板
-orca plugin check .       # 渲染 3 个场景并报运行时错误
+orca plugin check .       # 渲染 4 个场景并报运行时错误
 orca plugin types .       # 写 .orca/types（tsconfig 继承它）
 orca plugin dev watch .   # 载入本文件夹，实时看日志与热重载
 ```
