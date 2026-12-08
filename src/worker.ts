@@ -271,9 +271,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       })
       state = next
       await resolvePlaces(state)
+      // Cards whose session answered again while they waited: their preview moved on, so the full
+      // text has to be re-read too (reconcile dropped the old one).
+      const refreshed = state.items.filter(
+        (item) => shownBefore.has(item.sessionId) && shownBefore.get(item.sessionId) !== item.reply
+      )
       // `agent list` cuts the reply at 200 characters; read the rest so the card and the
       // notification carry the actual last answer, not a teaser.
-      await fillFullReplies(added)
+      await fillFullReplies([...added, ...refreshed])
       refreshedAt = Date.now()
       // The first-run window is one read long: that read either memorised what was already done
       // (`ignoreExisting`) or showed it, and either way the next turn that ends must become a
@@ -289,10 +294,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // A session that answered again while its sheet was open: that sheet shows the previous
       // reply. Close it and show the new text instead of leaving a stale confirmation on screen.
       if (settings.popup && !headless) {
-        for (const entry of state.items) {
-          if (shownBefore.get(entry.sessionId) === entry.reply) continue
-          if (closeFormFor(entry.sessionId)) void popupDecision(entry)
-        }
+        for (const entry of refreshed) if (closeFormFor(entry.sessionId)) void popupDecision(entry)
       }
     } finally {
       // Nothing to undo: `refresh` owns the in-flight promise.

@@ -214,6 +214,9 @@ export function reconcile(
       // The same session answered again while its card was still open: refresh the card.
       if (queued.reply !== reply) {
         queued.reply = reply
+        // The full text read for the previous turn is now about a different message; keeping it
+        // made the panel and the sheet show the older reply's body next to the newer preview.
+        queued.replyFull = null
         queued.replyTruncated = truncated
         queued.signal = signal
         queued.at = agent.updatedAt ?? now

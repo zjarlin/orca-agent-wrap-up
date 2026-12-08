@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-wrap-up",
   "name": "会话收尾（Wrap-Up）",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "A finished turn pops a native answer sheet — the whole last reply, a box for the follow-up, and 续发 / 归档 — plus a panel card, a status-bar count and a desktop notification. Recovers by itself when Orca updates underneath it.",
   "license": "MIT",
   "repository": "https://github.com/zjarlin/orca-agent-wrap-up",

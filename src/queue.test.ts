@@ -17,6 +17,11 @@ import {
 } from './queue'
 
 const settings = { hiddenWorkspaces: [] as string[], previewChars: 700 }
+const SESSION = 'aaaaaaaa-1111-2222-3333-444444444444'
+/** What one read of `agent list` would give, keyed the way reconcile expects. */
+function listed(over: Partial<CliAgent>) {
+  return candidates([agent(over)], null, settings)
+}
 
 function agent(over: Partial<CliAgent>): CliAgent {
   return {
@@ -175,4 +180,13 @@ test('a corrupt stored queue reads back as an empty one', () => {
   assert.equal(kept.items.length, 1)
   assert.equal(kept.items[0].kind, 'unknown')
   assert.equal(kept.seen.x, 'hi')
+})
+
+test('a card that answers again drops the full text of the previous turn', () => {
+  const first = reconcile(emptyQueue(), listed({ lastAssistantMessage: '第一轮' }), { ignoreExisting: false, firstRun: false, now: 1 })
+  const withFull = withFullReply(first.state, SESSION, '第一轮的完整正文，比预览长')
+  const again = reconcile(withFull, listed({ lastAssistantMessage: '第二轮' }), { ignoreExisting: false, firstRun: false, now: 2 })
+  const card = again.state.items[0]
+  assert.equal(card.reply, '第二轮')
+  assert.equal(card.replyFull, null, 'the previous turn\'s body must not sit under the new preview')
 })
