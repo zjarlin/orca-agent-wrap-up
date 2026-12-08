@@ -93,6 +93,18 @@ function exec(file: string, args: readonly string[], timeout: number): Promise<{
   })
 }
 
+/**
+ * The argv for `xcrun` that compiles the sheet. Pure so a test can prove the SDK is named: without
+ * `-sdk`, a machine with only the Command Line Tools tries a target whose standard library is not
+ * installed (`unable to load standard library for target 'arm64-apple-macosx28.0'`).
+ */
+export function compileArgs(source: string, output: string, sdkPath: string | null): string[] {
+  const args = ['swiftc', '-O', '-swift-version', '5']
+  if (sdkPath) args.push('-sdk', sdkPath)
+  args.push(source, '-o', output)
+  return args
+}
+
 /** Compile the sheet once per source revision; returns the executable, or why there is none. */
 export async function ensureBinary(log: (line: string) => void): Promise<string | NativeFormUnavailable> {
   // `orca plugin test` / `plugin check` run this code on a machine that may not have a display,
@@ -114,7 +126,13 @@ export async function ensureBinary(log: (line: string) => void): Promise<string 
   }
   const partial = `${target}.${process.pid}.tmp`
   log(`compiling the native sheet into ${target}`)
-  const built = await exec('/usr/bin/xcrun', ['swiftc', '-O', '-swift-version', '5', source, '-o', partial], COMPILE_TIMEOUT_MS)
+  // `xcrun swiftc` on a machine with only the Command Line Tools picks a target whose standard
+  // library is not installed: `unable to load standard library for target 'arm64-apple-macosx28.0'`
+  // (macOS 27 + CLT 26, seen 2026-12-08 — that machine has no Xcode). Naming the SDK explicitly
+  // makes the SDK's own target the default and the compile succeeds.
+  const sdk = await exec('/usr/bin/xcrun', ['--show-sdk-path'], 20_000)
+  const sdkPath = sdk.code === 0 ? sdk.stdout.trim() : ''
+  const built = await exec('/usr/bin/xcrun', compileArgs(source, partial, sdkPath || null), COMPILE_TIMEOUT_MS)
   if (built.code !== 0 || !existsSync(partial)) {
     try {
       if (existsSync(partial)) unlinkSync(partial)
@@ -122,6 +140,11 @@ export async function ensureBinary(log: (line: string) => void): Promise<string 
       // Nothing to clean up.
     }
     const detail = (built.stderr || built.stdout).trim().split('\n').slice(-3).join(' ')
+    if (/unable to load standard library for target/i.test(detail)) {
+      return {
+        reason: `编译窗口失败：找不到这个 macOS 版本的 Swift 标准库（这台机器只有 Command Line Tools）；装 Xcode 后重试。原始错误：${detail}`
+      }
+    }
     return { reason: detail ? `编译窗口失败：${detail}` : '编译窗口失败：这台机器没有 Swift 工具链（xcrun swiftc）' }
   }
   renameSync(partial, target)

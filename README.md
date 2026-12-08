@@ -62,6 +62,9 @@
 12. **会话收尾窗口只在真正上屏后才算完成（v0.4.7）**：见上面第 4 条的实测记录 —— 断线的那种
     「什么都没弹」不是没触发，而是窗口有了编号却没上屏；现在会重试到窗口服务器确认可见，
     仍然不行才放弃（面板与通知照常）。
+13. **窗口源码在这台机器上编得出来（v0.4.8）**：编译显式指定 SDK，只有 Command Line Tools 的
+    Mac 不再因为「缺标准库」而永远建不出窗口；症状是 `orca plugin logs` 里反复出现
+    `编译窗口失败`，而 `~/Library/Caches/agent-wrap-up/bin/` 里始终只有旧文件。
 
 ## 安装
 
@@ -120,6 +123,10 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
   v0.4.0 的原生窗口是插件自己起的 AppKit 进程，不是 Orca 的 dialog：它只能显示一段文本、
   收一行输入、回两个结果，不能嵌入面板组件，也不受 Orca 主题控制。
 - 原生窗口只在 macOS 可用，首次弹出会编译约 1–2 秒；没有 `xcrun swiftc` 时静默退回面板 + 通知。
+  **只装了 Command Line Tools、没装 Xcode 的 Mac（2026-12-08）**：`xcrun swiftc` 会按它自己的默认
+  目标编译（例如 `arm64-apple-macosx28.0`），而那套标准库根本没装，编译直接报
+  `unable to load standard library for target ...`，窗口于是永远建不出来。v0.4.8 起编译时显式带上
+  `-sdk "$(xcrun --show-sdk-path)"`，这类机器也能正常编译；失败时的提示也说清了原因。
 - 桌面通知的 `body` 上限 1000 字、`title` 上限 120 字，这是 Orca host 的 schema 限制，
   不是插件的取舍；要读全文就点开卡片。
 - 「去查看」走 `workspace.open` + `terminal.focus`，不会把 Orca 窗口提到前台（Orca 明确不这么做）。

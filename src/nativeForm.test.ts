@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import * as nodeChild from 'node:child_process'
 import * as nodeFs from 'node:fs'
-import { __setRunning, binaryName, closeFormFor, formArgs, parseDecision, ensureBinary } from './nativeForm'
+import { __setRunning, binaryName, closeFormFor, compileArgs, formArgs, parseDecision, ensureBinary } from './nativeForm'
 
 test('the sheet gets the session, the texts and the reply file, in that order', () => {
   const args = formArgs(
@@ -35,6 +35,26 @@ test('garbage, a crash or a truncated line never reads as a decision', () => {
   assert.equal(parseDecision('{"decision":"delete"}'), null)
   assert.equal(parseDecision('{"sessionId":"s","decision":'), null)
   assert.equal(parseDecision('[]'), null)
+})
+
+test('the compile names the SDK, so a Command Line Tools-only Mac can build the sheet', () => {
+  // 2026-12-08: without `-sdk`, `xcrun swiftc` on macOS 27 with only the CLT picked
+  // `arm64-apple-macosx28.0`, whose standard library is not installed, so no sheet was ever built.
+  const sdk = '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'
+  assert.deepEqual(compileArgs('/p/wrapup-form.swift', '/tmp/out', sdk), [
+    'swiftc',
+    '-O',
+    '-swift-version',
+    '5',
+    '-sdk',
+    sdk,
+    '/p/wrapup-form.swift',
+    '-o',
+    '/tmp/out'
+  ])
+  // Nothing to name (xcrun failed): fall back to the old shape rather than passing an empty path.
+  assert.deepEqual(compileArgs('/p/s.swift', '/tmp/o', null).slice(0, 4), ['swiftc', '-O', '-swift-version', '5'])
+  assert.ok(!compileArgs('/p/s.swift', '/tmp/o', null).includes('-sdk'))
 })
 
 test('the cached binary is named after the source, so an edited sheet recompiles', () => {
