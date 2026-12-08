@@ -143,7 +143,9 @@ export function formIsOverridden(): boolean {
 }
 
 let chain: Promise<unknown> = Promise.resolve()
-let running: { kill: () => void } | null = null
+/** One sheet at a time; `superseded` marks a sheet that a newer turn has made stale. */
+type Running = { sessionId: string; superseded: boolean; kill: () => void }
+let running: Running | null = null
 
 /**
  * Show the sheet and wait for the answer. One window at a time: a second turn that ends while the
@@ -170,24 +172,29 @@ async function show(input: NativeFormInput, log: (line: string) => void): Promis
   }
 
   log(`showing the sheet for ${input.sessionId}`)
+  const slot: Running = { sessionId: input.sessionId, superseded: false, kill: () => undefined }
   const answer = await new Promise<NativeFormResult | NativeFormUnavailable>((resolve) => {
     const child = execFile(
       binary,
       formArgs(input, replyPath),
       { timeout: WINDOW_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
       (error, stdout, stderr) => {
-        running = null
+        if (running === slot) running = null
         const detail = stderr.trim().split('\n').filter((line) => line.startsWith('TRACE')).slice(-3).join(' | ')
         if (detail) log(`sheet ${input.sessionId}: ${detail}`)
         const parsed = parseDecision(stdout)
         if (parsed) return resolve(parsed)
+        // Closed on purpose: the session's turn ended again, so this text is no longer the last
+        // reply. Saying so keeps it out of the "the sheet broke" bucket in the log.
+        if (slot.superseded) return resolve({ reason: '这个会话又结束了一轮，窗口已换成新的' })
         if (error && /timed out|killed/i.test(String((error as Error).message))) {
           return resolve({ reason: '窗口开着没人回答，已收起；卡片还在列表里' })
         }
         resolve({ reason: `窗口没给出结果：${(error as Error | null)?.message ?? '空输出'}` })
       }
     )
-    running = { kill: () => (child as unknown as { kill?: (signal?: string) => void }).kill?.('SIGTERM') }
+    slot.kill = () => (child as unknown as { kill?: (signal?: string) => void }).kill?.('SIGTERM')
+    running = slot
   })
 
   try {
@@ -196,6 +203,24 @@ async function show(input: NativeFormInput, log: (line: string) => void): Promis
     // A stray temp file is harmless.
   }
   return answer
+}
+
+/**
+ * A session answered again while its sheet was open: that sheet now shows an older reply, so close
+ * it and let the caller pop a fresh one. Returns false when no sheet for that session is open.
+ */
+export function closeFormFor(sessionId: string): boolean {
+  if (!running || running.sessionId !== sessionId) return false
+  const slot = running
+  slot.superseded = true
+  running = null
+  slot.kill()
+  return true
+}
+
+/** Test seam: pretend a sheet is open, so the supersede rule can be checked without a window. */
+export function __setRunning(next: Running | null): void {
+  running = next
 }
 
 /** Orca is stopping this worker: close a sheet that is still open rather than orphaning it. */

@@ -9,6 +9,7 @@ import { candidateExecutables, createCliAdapter, type CliAdapter, type CliAgent,
 import type { WrapUpItem, WrapUpSettings } from './protocol'
 import {
   askForm,
+  closeFormFor,
   closeForm,
   formIsOverridden,
   __setForm as setFormSource,
@@ -260,6 +261,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         return
       }
       const listed = candidates(agents, selfSessionId(), settings)
+      // Kept before reconcile folds the new reply in, so a card that changed under an open sheet
+      // can be told apart from one that did not.
+      const shownBefore = new Map(state.items.map((entry) => [entry.sessionId, entry.reply]))
       const { state: next, added } = reconcile(state, listed, {
         ignoreExisting: settings.ignoreExisting,
         firstRun,
@@ -282,6 +286,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       // After the queue is on disk and the panel is painted: the sheet is the last thing to show,
       // and answering it must not race the write that created the card.
       if (added.length > 0 && settings.popup && !headless) void popupNew(added)
+      // A session that answered again while its sheet was open: that sheet shows the previous
+      // reply. Close it and show the new text instead of leaving a stale confirmation on screen.
+      if (settings.popup && !headless) {
+        for (const entry of state.items) {
+          if (shownBefore.get(entry.sessionId) === entry.reply) continue
+          if (closeFormFor(entry.sessionId)) void popupDecision(entry)
+        }
+      }
     } finally {
       // Nothing to undo: `refresh` owns the in-flight promise.
     }

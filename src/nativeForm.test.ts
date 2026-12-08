@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import * as nodeChild from 'node:child_process'
 import * as nodeFs from 'node:fs'
-import { binaryName, formArgs, parseDecision, ensureBinary } from './nativeForm'
+import { __setRunning, binaryName, closeFormFor, formArgs, parseDecision, ensureBinary } from './nativeForm'
 
 test('the sheet gets the session, the texts and the reply file, in that order', () => {
   const args = formArgs(
@@ -99,3 +99,16 @@ test('the sheet refuses to answer for a click that began elsewhere, and keeps of
   }
 })
 
+
+test('a sheet is only replaced for the session whose turn ended again', () => {
+  const killed: string[] = []
+  let slot: { sessionId: string; superseded: boolean; kill: () => void } | null = null
+  __setRunning((slot = { sessionId: 'aaa', superseded: false, kill: () => killed.push('aaa') }))
+  assert.equal(closeFormFor('bbb'), false, 'another session must not close this sheet')
+  assert.deepEqual(killed, [])
+  assert.equal(closeFormFor('aaa'), true, 'the session that answered again closes its own sheet')
+  assert.equal(slot!.superseded, true, 'and it is marked stale rather than answered')
+  assert.equal(closeFormFor('aaa'), false, 'the same sheet is not killed twice')
+  __setRunning(null)
+  assert.equal(closeFormFor('aaa'), false, 'no sheet open, nothing to close')
+})
