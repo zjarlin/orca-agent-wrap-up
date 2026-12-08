@@ -323,6 +323,86 @@ if CommandLine.arguments.dropFirst().first == "--selftest" {
   exit(1)
 }
 
+// `--selftest-appkit onscreen` proves the sheet reaches the window server at all — the regression
+// observed on 2026-12-08, where the panel got a window number but `kCGWindowIsOnscreen = false`
+// for the whole hour it stayed open, so a finished turn never showed a window.
+func sheetIsOnScreen() -> Bool {
+  let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+  return list.contains { window in
+    (window[kCGWindowOwnerPID as String] as? Int32) == getpid()
+      && (window[kCGWindowIsOnscreen as String] as? Bool) == true
+  }
+}
+
+/// Showing the sheet reliably is not one call, and it has to happen *after* the application has
+/// finished launching. Measured on 2026-12-08 against this binary, started the way the plugin
+/// worker starts it (`execFile` from its Node process):
+///
+///   orderFrontRegardless() before run()      0/6 reached the screen (it had a window number)
+///   + makeKey(), still before run()         ~4/6
+///   makeKey() in didFinishLaunching + retry  30/30 direct, 20/20 via node, first at ~0.2 s
+///
+/// `makeKey()` is what actually surfaces a `nonactivatingPanel` built ahead of time; the retry
+/// covers the remaining races where the window server still reports it off-screen. None of this
+/// takes the keyboard: the frontmost app before and after stays the same, because
+/// `.nonactivatingPanel` keeps the sheet from becoming active.
+final class SheetPresenter: NSObject, NSApplicationDelegate {
+  let window: NSWindow
+  var tries = 0
+  /// Called once the sheet is on screen, or after the last try.
+  var settled: ((Bool) -> Void)? = nil
+
+  init(window: NSWindow) {
+    self.window = window
+    super.init()
+    // Join every Space and stay put, so the sheet is not filtered out by the current Space.
+    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+  }
+
+  func present() {
+    window.alphaValue = 0.995
+    window.orderFrontRegardless()
+    window.makeKey()
+    window.alphaValue = 1
+    window.displayIfNeeded()
+  }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    present()
+    let timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { timer in
+      self.tries += 1
+      let onScreen = sheetIsOnScreen()
+      if onScreen || self.tries > 8 {
+        timer.invalidate()
+        if !onScreen {
+          // Nothing left to try; the panel and the notification still carry the reply.
+          trace("TRACE sheet never reached the screen after \(self.tries) tries")
+        }
+        self.settled?(onScreen)
+        return
+      }
+      self.present()
+    }
+    RunLoop.main.add(timer, forMode: .common)
+  }
+}
+
+if CommandLine.arguments.dropFirst().first == "--selftest-appkit"
+  && CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "onscreen" {
+  let app = NSApplication.shared
+  app.setActivationPolicy(.accessory)
+  let controller = FormController(sessionId: "selftest", title: "t", hint: "h", reply: "r", allowContinue: true)
+  controller.window.ignoresMouseEvents = true
+  // `app.delegate` is weak, so keep the presenter alive for the life of the process.
+  let presenter = SheetPresenter(window: controller.window)
+  presenter.settled = { visible in
+    FileHandle.standardOutput.write(Data("SELFTEST-ONSCREEN \(visible)\n".utf8))
+    exit(visible ? 0 : 1)
+  }
+  app.delegate = presenter
+  withExtendedLifetime(presenter) { app.run() }
+}
+
 // `--selftest-appkit bare|click|send` drives the real FormController with events posted into this
 // process, so the monitor → press bookkeeping → button action chain is exercised, not just the
 // pure rule. `bare` = a mouse-up with no press in the sheet (what a click aimed at another app
@@ -393,11 +473,14 @@ if verboseTrace {
 // under the pointer, and the up lands here. Ignore mouse input for a moment so that pair cannot
 // press a button the person never aimed at.
 controller.window.ignoresMouseEvents = true
-controller.window.orderFrontRegardless()
 // Give the text field focus inside our own window only; the app that had the keyboard keeps it
 // until the person clicks the sheet.
 controller.window.makeFirstResponder(controller.field)
 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
   controller.window.ignoresMouseEvents = false
 }
-app.run()
+// `NSApplication.delegate` is weak: without this reference the presenter is deallocated at once and
+// nothing ever presents the sheet.
+let presenter = SheetPresenter(window: controller.window)
+app.delegate = presenter
+withExtendedLifetime(presenter) { app.run() }

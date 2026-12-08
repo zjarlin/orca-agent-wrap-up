@@ -74,6 +74,21 @@ test('the sheet refuses to answer for a click that began elsewhere, and keeps of
     execFileSync(built, ['--selftest'], { stdio: 'pipe', timeout: 30_000 })
     // The pure rule is not enough: the chain monitor -> press bookkeeping -> button action is
     // what actually runs. Post real AppKit events into the process and check the outcome.
+    // Does the sheet actually reach the screen? `orderFrontRegardless()` alone did not: on
+    // 2026-12-08 the panel had a window number but `kCGWindowIsOnscreen = false` for the whole
+    // hour it stayed open, so a finished turn never showed a window. This one needs a window
+    // server and is skipped (like the modes below) when there is none.
+    let reachedScreen = false
+    try {
+      reachedScreen = String(
+        execFileSync(built, ['--selftest-appkit', 'onscreen'], { stdio: 'pipe', timeout: 30_000 })
+      ).includes('SELFTEST-ONSCREEN true')
+    } catch (caught) {
+      // No window server for this process (a headless runner): nothing to prove here.
+      if (/Unable to (open|connect)|NSApplication|window server/i.test(String(caught))) return
+      throw caught
+    }
+    assert.equal(reachedScreen, true, 'the sheet had a window number but never reached the screen')
     for (const mode of ['bare', 'click', 'send']) {
       let output = ''
       try {
