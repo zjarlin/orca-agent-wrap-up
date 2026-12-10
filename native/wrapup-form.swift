@@ -46,15 +46,16 @@ func jsonString(_ text: String) -> String {
   return out
 }
 
-/// The rectangle a window should occupy for a given origin, and whether it is clear of the
-/// pointer's "working area". Kept separate so the placement can be checked without a window.
+/// The origin a sheet always takes: the centre of the screen's visible area. Kept pure so
+/// `--selftest` can check the arithmetic without a window.
 ///
-/// A sheet that merely avoids the pointer pixel can still land on the spot the person is about to
-/// click: on 2026-12-07 a centred sheet covered the editor behind it and took the release of a
-/// click aimed at that editor, which read as "归档". Avoid a radius, not a point.
-func originClearOfPointer(origin: NSPoint, size: NSSize, pointer: NSPoint, slack: CGFloat) -> Bool {
-  let frame = NSRect(origin: origin, size: size)
-  return !frame.insetBy(dx: -slack, dy: -slack).contains(pointer)
+/// Historical note: on 2026-12-07 the sheet was moved to a corner away from the pointer because a
+/// centred sheet had covered the editor behind it and taken the release of a click aimed there.
+/// On 2026-12-10 the person asked for the sheet to sit in the middle of the screen every time;
+/// the mis-click protection now lives entirely in the 0.45 s mouse lock and in the press/release
+/// pairing below, not in where the window is placed.
+func centeredOrigin(size: NSSize, visibleFrame: NSRect) -> NSPoint {
+  NSPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.midY - size.height / 2)
 }
 
 /// Does a release answer this control? Only when the press began on the control itself, or the
@@ -69,32 +70,14 @@ func releaseAnswers(press: NSPoint?, control: NSRect, isKeyEquivalent: Bool) -> 
   return control.contains(press)
 }
 
-func placeAwayFromPointer(_ panel: NSWindow) {
+/// Put the sheet in the exact centre of the main screen. Without a screen (no window server),
+/// fall back to AppKit's own centring.
+func centerOnScreen(_ panel: NSWindow) {
   guard let screen = NSScreen.main else {
     panel.center()
     return
   }
-  let visible = screen.visibleFrame
-  let size = panel.frame.size
-  let margin: CGFloat = 24
-  let pointer = NSEvent.mouseLocation
-  // Preferred order: the four corners, inset from the edges, then centred, then anywhere. Corners
-  // first because the middle of the screen is where a person is usually working.
-  let candidates: [NSPoint] = [
-    NSPoint(x: visible.maxX - size.width - margin, y: visible.maxY - size.height - margin),
-    NSPoint(x: visible.minX + margin, y: visible.maxY - size.height - margin),
-    NSPoint(x: visible.maxX - size.width - margin, y: visible.minY + margin),
-    NSPoint(x: visible.minX + margin, y: visible.minY + margin),
-    NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
-  ]
-  // A generous radius: the person may be about to click where they were aiming, not only where
-  // the pointer happens to sit this instant.
-  let slack: CGFloat = 160
-  for origin in candidates where originClearOfPointer(origin: origin, size: size, pointer: pointer, slack: slack) {
-    panel.setFrameOrigin(origin)
-    return
-  }
-  panel.center()
+  panel.setFrameOrigin(centeredOrigin(size: panel.frame.size, visibleFrame: screen.visibleFrame))
 }
 
 final class FormController: NSObject, NSWindowDelegate {
@@ -130,8 +113,14 @@ final class FormController: NSObject, NSWindowDelegate {
     // Do not take focus from the editor behind it: the sheet asks for an answer, it does not
     // interrupt typing. It can still be clicked and typed into (it activates on click).
     panel.styleMask.insert(.nonactivatingPanel)
+    // Inserting `.nonactivatingPanel` after init turns `hidesOnDeactivate` on (AppKit's default
+    // for a newly nonactivating panel). This process is an accessory app and never becomes
+    // active, so that would hide the sheet as soon as it is ordered in — observed 2026-12-10 as
+    // a window with a number and `kCGWindowIsOnscreen = false`. Keeping it visible does not take
+    // focus: `.nonactivatingPanel` still decides that.
+    panel.hidesOnDeactivate = false
     panel.isReleasedWhenClosed = false
-    placeAwayFromPointer(panel)
+    centerOnScreen(panel)
     self.window = panel
 
     let content = NSView(frame: NSRect(x: 0, y: 0, width: 720, height: 560))
@@ -285,8 +274,8 @@ final class FormController: NSObject, NSWindowDelegate {
   }
 }
 
-// `--selftest` proves the two rules that keep the sheet from answering for the person, with no
-// window and no display. Run by `orca plugin test` through a compiled copy.
+// `--selftest` proves the press/release rule and the always-centred placement, with no window and
+// no display. Run by `orca plugin test` through a compiled copy.
 if CommandLine.arguments.dropFirst().first == "--selftest" {
   var failures: [String] = []
   func check(_ ok: Bool, _ what: String) {
@@ -306,14 +295,21 @@ if CommandLine.arguments.dropFirst().first == "--selftest" {
 
   let size = NSSize(width: 720, height: 592)
   let visible = NSRect(x: 0, y: 91, width: 2056, height: 1199)
-  // A pointer in the middle must never get a centred sheet: that is the working area.
-  let centred = NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
-  check(!originClearOfPointer(origin: centred, size: size, pointer: NSPoint(x: visible.midX, y: visible.midY), slack: 160),
-        "a centred sheet was allowed under the pointer")
-  // And a corner is not chosen when the pointer is already there.
-  let topRight = NSPoint(x: visible.maxX - size.width - 24, y: visible.maxY - size.height - 24)
-  check(!originClearOfPointer(origin: topRight, size: size, pointer: NSPoint(x: visible.maxX - 60, y: visible.maxY - 60), slack: 160),
-        "the sheet was allowed in the corner the pointer was working in")
+  // 2026-12-10: the sheet is always centred. 2056x1199 with a 720x592 sheet puts its origin here.
+  let expected = NSPoint(x: 668, y: 394.5)
+  let centred = centeredOrigin(size: size, visibleFrame: visible)
+  check(abs(centred.x - expected.x) < 0.001 && abs(centred.y - expected.y) < 0.001,
+        "the centred origin was \(centred), expected \(expected)")
+  // The old corner/pointer avoidance must never come back. Call placement again with the pointer
+  // parked on the exact centre of the screen: it still returns that same centred origin, and the
+  // resulting rectangle covers the pointer. The pure function takes no pointer input at all, so
+  // the sheet deliberately sits under the pointer rather than dodging it.
+  let pointerAtCentre = NSPoint(x: visible.midX, y: visible.midY)
+  let again = centeredOrigin(size: size, visibleFrame: visible)
+  check(abs(again.x - centred.x) < 0.001 && abs(again.y - centred.y) < 0.001,
+        "placement moved away from the centre when the pointer sat there: \(again) vs \(centred)")
+  check(NSRect(origin: again, size: size).contains(pointerAtCentre),
+        "the centred sheet did not cover the pointer at the screen centre; placement must stay centred")
 
   if failures.isEmpty {
     FileHandle.standardError.write(Data("SELFTEST ok\n".utf8))
@@ -387,6 +383,35 @@ final class SheetPresenter: NSObject, NSApplicationDelegate {
   }
 }
 
+// `--selftest-appkit frame` proves the sheet reaches the screen *and* sits in its exact centre:
+// the placement rule the person asked for on 2026-12-10. It uses the same presenter as production,
+// retries included, then compares the window centre with the main screen's visible-frame centre.
+if CommandLine.arguments.dropFirst().first == "--selftest-appkit"
+  && CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "frame" {
+  let app = NSApplication.shared
+  app.setActivationPolicy(.accessory)
+  let controller = FormController(sessionId: "selftest", title: "t", hint: "h", reply: "r", allowContinue: true)
+  controller.window.ignoresMouseEvents = true
+  // `app.delegate` is weak, so keep the presenter alive for the life of the process.
+  let presenter = SheetPresenter(window: controller.window)
+  presenter.settled = { visible in
+    let frame = controller.window.frame
+    let screen = NSScreen.main?.visibleFrame ?? .zero
+    FileHandle.standardOutput.write(Data("SELFTEST-FRAME \(frame) screen \(screen)\n".utf8))
+    let dx = abs(frame.midX - screen.midX)
+    let dy = abs(frame.midY - screen.midY)
+    let ok = visible && dx <= 1 && dy <= 1
+    if ok {
+      FileHandle.standardOutput.write(Data("SELFTEST-FRAME ok\n".utf8))
+    } else {
+      FileHandle.standardOutput.write(Data("SELFTEST-FRAME off-centre dx=\(dx) dy=\(dy) visible=\(visible)\n".utf8))
+    }
+    exit(ok ? 0 : 1)
+  }
+  app.delegate = presenter
+  withExtendedLifetime(presenter) { app.run() }
+}
+
 if CommandLine.arguments.dropFirst().first == "--selftest-appkit"
   && CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "onscreen" {
   let app = NSApplication.shared
@@ -454,7 +479,7 @@ trace("TRACE start pid=\(ProcessInfo.processInfo.processIdentifier) verbose=\(ve
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 if verboseTrace {
-  // Bytes and frames, so a window that places itself under the pointer is visible in the log.
+  // Screen and pointer positions, so where the sheet landed is visible in the log.
   trace("TRACE screen \(NSScreen.main.map { "\(Int($0.visibleFrame.origin.x)),\(Int($0.visibleFrame.origin.y)) \(Int($0.visibleFrame.width))x\(Int($0.visibleFrame.height))" } ?? "none") pointer \(NSEvent.mouseLocation)")
 }
 let controller = FormController(sessionId: sessionId, title: title, hint: hint, reply: reply, allowContinue: allowContinue)

@@ -74,13 +74,16 @@ test('a test run never compiles or opens a sheet', async () => {
   assert.ok('reason' in answer && answer.reason.includes('测试环境'), 'and it says why')
 })
 
-test('the sheet refuses to answer for a click that began elsewhere, and keeps off the pointer', async () => {
+test('the sheet refuses to answer for a click that began elsewhere, and always opens centred', async () => {
   if (process.platform !== 'darwin') return
   // Three regressions from 2026-12-07, all provable without a display:
   // - a bare mouse-up (its press went to the editor behind the sheet) archived a card;
-  // - a centred sheet was placed exactly where the person was working;
+  // - a centred sheet ate the release of a click aimed at the editor, so the sheet ignores mouse
+  //   input for 0.45 s and pairs every release with its press (2026-12-10: placement is always
+  //   screen-centred again by request, so that pairing is the protection that remains);
   // - an edit crashed on launch while still compiling.
-  // The Swift file carries a `--selftest` for the first two; this compiles it and runs it.
+  // The Swift file carries a `--selftest` for the click rule and the centred placement; this
+  // compiles it and runs it.
   const { execFileSync } = nodeChild
   const { unlinkSync } = nodeFs
   const source = decodeURIComponent(new URL('../native/wrapup-form.swift', import.meta.url).pathname)

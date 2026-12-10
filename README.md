@@ -29,12 +29,13 @@
    `contributes` 拒绝 `dialogs`/`modal`/`overlays` 这类键），所以窗口由插件 worker 自己拥有：
    `native/wrapup-form.swift` 随插件发布，首次使用时用 `xcrun swiftc` 编译进
    `~/Library/Caches/agent-wrap-up/bin/`，之后直接执行。只在 macOS 上提供。
-   防误触（2026-12-07 实测后重做）：窗口优先落**屏幕四角**、避开指针周围 160pt（居中只在四角都
-   被占时才用）；出现后的 0.45 秒内不接收鼠标事件；早于窗口出现的点击一律忽略；**只有按下也落在
-   同一个按钮内部才算一次决定**，`⌘↩` 除外。另外它现在是**不抢焦点的浮动面板**（`nonactivatingPanel`），
-   弹出时不会把你正在编辑器里的键盘抢走。不到位的那条判据是：浮窗居中弹出，正好盖住后面的编辑器，
-   一次落在编辑器上的点击，抬起时砸到「归档」上，卡片被静默归档 —— 日志里只有 `mouse up`、没有
-   `mouse down`，连着复现两次。
+   防误触（2026-12-07 实测后重做，2026-12-10 放置规则更新）：窗口**始终落在主屏可见区域的正中央**
+   （2026-12-10 用户要求；此前为防盖住编辑器而优先四角、只在四角都被指针占住时才居中）；出现后的
+   0.45 秒内不接收鼠标事件；早于窗口出现的点击一律忽略；**只有按下也落在同一个按钮内部才算一次
+   决定**，`⌘↩` 除外。防误触完全由「忽略 0.45 秒 + 按下-抬起配对」承担，不再靠挪位置躲点击。
+   另外它现在是**不抢焦点的浮动面板**（`nonactivatingPanel`），弹出时不会把你正在编辑器里的键盘
+   抢走。不到位的那条判据是：浮窗居中弹出，正好盖住后面的编辑器，一次落在编辑器上的点击，抬起时
+   砸到「归档」上，卡片被静默归档 —— 日志里只有 `mouse up`、没有 `mouse down`，连着复现两次。
    **窗口真的上屏（v0.4.7）**：2026-12-08 实测「会话结束了但什么都没弹」—— 窗口进程活着、也拿到了
    window number，可 `kCGWindowIsOnscreen = false`，整整一小时都没出现在屏幕上。原因是
    `orderFrontRegardless()` 对内容在 `app.run()` 之前就构建好的 `nonactivatingPanel` 不够：单独用它
@@ -136,6 +137,12 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
   zjarlin.agent-wrap-up` 看那一行，再确认 `orca --version` 能不能跑。
 - **终端型 agent 不支持续发**：`orca agent send` 只收 chat，`orca terminal send` 明令禁止
   往 agent 的输入框里打字。这类卡片只提供「去查看」与「归档」，不会假装能发。
+- **原生窗口固定屏幕居中（2026-12-10）**：窗口原点取主屏 `visibleFrame` 的中心，不再优先四角、
+  也不按指针位置避让；多屏布局只认 `NSScreen.main`。防误触靠出现后 0.45 秒忽略鼠标 +
+  只有按下也落在同一按钮内部才算决定（`⌘↩` 除外），与窗口位置无关。v0.4.9 同时显式设
+  `hidesOnDeactivate = false`：`styleMask` 里插入 `.nonactivatingPanel` 后 AppKit 会默认打开
+  这一项，而插件窗口进程是 accessory、从不激活，会让窗口一上屏就隐藏（有编号但
+  `kCGWindowIsOnscreen = false`，与 v0.4.7 的上屏问题症状相同）。
 
 ## 开发
 
@@ -146,7 +153,7 @@ Orca 的插件 host API 能读到 agent **状态**，但读不到对话正文，
 
 ```bash
 orca plugin validate .
-orca plugin test .        # 53 条：队列状态机、全文补读、通知取尾部、去查看、状态栏、面板、窗口协议与决策路由
+orca plugin test .        # 54 条：队列状态机、全文补读、通知取尾部、去查看、状态栏、面板、窗口协议、决策路由与居中放置
 orca plugin check .       # 渲染 4 个场景并报运行时错误
 orca plugin types .       # 写 .orca/types（tsconfig 继承它）
 orca plugin dev watch .   # 载入本文件夹，实时看日志与热重载
