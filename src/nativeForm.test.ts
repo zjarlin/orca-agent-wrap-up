@@ -25,6 +25,10 @@ test('archive carries no text even if the sheet put some there', () => {
   assert.deepEqual(parseDecision('{"decision":"archive","text":"stray"}'), { decision: 'archive', text: '' })
 })
 
+test('查看会话 is a decision, not a dismissal', () => {
+  assert.deepEqual(parseDecision('{"decision":"view","text":""}'), { decision: 'view', text: '' })
+})
+
 test('an empty follow-up is a dismissal, not a send', () => {
   assert.deepEqual(parseDecision('{"decision":"continue","text":"   "}'), { decision: 'dismissed', text: '' })
 })

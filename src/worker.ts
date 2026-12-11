@@ -30,6 +30,8 @@ import {
   workspaceIdOf,
   type QueueState
 } from './queue'
+import { foregroundFrom, jumpTarget, shouldAnnounceTurn, type ForegroundChat, type TabRow } from './announce'
+import { revealChat, type OpenChatResult } from './openChat'
 
 const QUEUE_KEY = 'wrapup-queue-v1'
 const SETTINGS_KEY = 'wrapup-settings-v1'
@@ -42,7 +44,7 @@ const NOTIFY_TITLE_CHARS = 110
  * Orca notifications cannot carry buttons or report a click, so the body has to say where the
  * decision lives. This tail is appended when there is room for it.
  */
-const NOTIFY_HINT = '\n\n续发还是归档？点状态栏「收尾」或按 ⌘⌥U 打开面板。'
+const NOTIFY_HINT = '\n\n续发、归档，或点「查看会话」回到刚结束的那一个聊天。入口在收尾窗口，或状态栏「收尾」（⌘⌥U）。'
 const DEBOUNCE_MS = 600
 
 export const DEFAULT_SETTINGS: WrapUpSettings = {
@@ -72,6 +74,21 @@ export function __setForm(
   answer: ((input: { sessionId: string; allowContinue: boolean }) => Promise<NativeFormResult | NativeFormUnavailable>) | null
 ): void {
   setFormSource(answer ? (input) => answer(input) : null)
+}
+
+/**
+ * Test hook: the foreground chat the host and the OS would report. `null` restores the live read,
+ * which a plugin test treats as unknown (and therefore announces) instead of calling Orca.
+ */
+let foregroundOverride: ForegroundChat | null = null
+export function __setForeground(value: ForegroundChat | null): void {
+  foregroundOverride = value
+}
+
+/** Test hook: open a chat without the runtime. `null` restores the real reveal. */
+let openerOverride: ((sessionId: string) => Promise<OpenChatResult>) | null = null
+export function __setOpener(opener: ((sessionId: string) => Promise<OpenChatResult>) | null): void {
+  openerOverride = opener
 }
 
 function parseHidden(raw: unknown): string[] {
@@ -286,11 +303,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       // turn too, so the queue stayed empty forever.
       firstRun = false
       await persist()
-      if (added.length > 0 && settings.notify) await notifyNew(added)
+      const audible = await turnsToAnnounce(added)
+      if (audible.length > 0 && settings.notify) await notifyNew(audible)
       if (push) publish()
       // After the queue is on disk and the panel is painted: the sheet is the last thing to show,
       // and answering it must not race the write that created the card.
-      if (added.length > 0 && settings.popup && !headless) void popupNew(added)
+      // A turn the person is already watching in the foreground is not in `audible`.
+      if (audible.length > 0 && settings.popup && !headless) void popupNew(audible)
       // A session that answered again while its sheet was open: that sheet shows the previous
       // reply. Close it and show the new text instead of leaving a stale confirmation on screen.
       if (settings.popup && !headless) {
@@ -423,8 +442,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const name = (live.title || '一个会话').replace(/\s+/g, ' ').trim()
     const hint =
       live.signal === 'needs-person'
-        ? `${name} 停下来了，等你拍板`
-        : `${name} 刚结束这一回合，回复的结尾如下`
+        ? `${name} 停下来了，等你拍板。点「查看会话」回到这一个聊天。`
+        : `${name} 刚结束这一回合，回复的结尾如下。点「查看会话」回到这一个聊天。`
     const log = (line: string): void => {
       try {
         orca.log(line)
@@ -441,6 +460,42 @@ export default function activate(orca: OrcaWorkerApi): void {
     )
     if ('reason' in answer) return `没弹出窗口：${answer.reason}`
     if (answer.decision === 'dismissed') return '窗口已关闭，卡片还在列表里'
+    if (answer.decision === 'view') {
+      const opened = await openEndedChat(live)
+      if (!opened.ok) {
+        // The sheet already closed on the click. Say why on a new one, instead of failing quietly.
+        const retry = await askForm(
+          {
+            sessionId: live.sessionId,
+            title: '会话收尾',
+            hint: `查看会话失败：${opened.message}`,
+            reply: text,
+            allowContinue: live.kind !== 'terminal'
+          },
+          log
+        )
+        if ('reason' in retry) return `查看会话失败：${opened.message}`
+        if (retry.decision === 'view') return openEndedChat(live).then((again) => again.message)
+        if (retry.decision === 'archive') {
+          state = removeCard(state, live.sessionId, true)
+          await serial(persist)
+          publish()
+          return '已归档，不再打扰'
+        }
+        if (retry.decision === 'continue' && retry.text.trim()) {
+          if (probing) return '调试环境不发送消息'
+          const sent = await cli.send(live.sessionId, retry.text.trim())
+          if (!sent.ok) return sent.error ?? '发送失败，卡片还在'
+          state = removeCard(state, live.sessionId, false)
+          await serial(persist)
+          publish()
+          scheduleRefresh()
+          return '已发送，等它回答'
+        }
+        return `查看会话失败：${opened.message}`
+      }
+      return opened.message
+    }
     if (answer.decision === 'archive') {
       state = removeCard(state, live.sessionId, true)
       await serial(persist)
@@ -521,6 +576,16 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Both entry points start the sheet and return at once: the answer arrives minutes later, and
   // no command or panel request may stay open that long.
+  orca.commands.register('view', async () => {
+    await load()
+    if (refreshedAt === 0) await refresh(false)
+    const newest = state.items[0]
+    if (!newest) return '没有待收尾的会话'
+    if (probing) return '调试环境不切换工作区'
+    const opened = await openEndedChat(newest)
+    return opened.message
+  })
+
   orca.commands.register('popup', async () => {
     await load()
     if (refreshedAt === 0) await refresh(false)
@@ -617,30 +682,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const item = state.items.find((entry) => entry.sessionId === sessionId)
     if (!item) return { ok: false, message: '这张卡片已经不在了' }
     if (probing) return { ok: false, message: '调试环境不切换工作区' }
-    let workspaceId = item.workspaceId
-    if (!workspaceId) {
-      // Re-resolve once: the workspace may have opened after the card was made.
-      await resolvePlaces(state)
-      workspaceId = state.items.find((entry) => entry.sessionId === sessionId)?.workspaceId ?? null
-    }
-    if (!workspaceId) return { ok: false, message: '还没找到它所在的工作区，刷新一次再试' }
-    try {
-      await orca.host.call('workspace.open', { workspaceId })
-    } catch (caught) {
-      return { ok: false, message: caught instanceof Error ? caught.message : '切换工作区失败' }
-    }
-    if (item.terminalId) {
-      try {
-        await orca.host.call('terminal.focus', { terminalId: item.terminalId })
-      } catch {
-        // The workspace is already shown; focusing one pane is a nicety.
-      }
-    }
-    const current = state.items.find((entry) => entry.sessionId === sessionId)
-    if (current) current.workspaceId = workspaceId
-    await serial(persist)
-    publish()
-    return { ok: true, message: '已切到它所在的工作区' }
+    return openEndedChat(item)
   })
 
   // In a test or check run the panel drives the worker; a timer would keep Node alive.
@@ -664,6 +706,191 @@ export default function activate(orca: OrcaWorkerApi): void {
     debounce = null
     poll = null
   }
+
+
+/**
+ * Drop turns the person is already watching. Unknown foreground announces: never guess silence.
+ * The card is still queued either way; this only decides the sheet, the notification and the sound.
+ */
+async function turnsToAnnounce(added: readonly WrapUpItem[]): Promise<WrapUpItem[]> {
+  if (added.length === 0) return []
+  const foreground = await currentForeground()
+  return added.filter((item) => shouldAnnounceTurn(item.sessionId, foreground))
+}
+
+async function currentForeground(): Promise<ForegroundChat> {
+  if (foregroundOverride) return foregroundOverride
+  if (inPluginTest()) return { chatId: null, orcaFrontmost: null }
+  let workspaceId: string | null = null
+  let tabs: TabRow[] | null = null
+  let orcaFrontmost: boolean | null = null
+  try {
+    const context = await orca.host.call('workspace.readContext')
+    workspaceId = context?.workspaceId ?? null
+  } catch {
+    workspaceId = null
+  }
+  try {
+    tabs = await listedTabs()
+  } catch {
+    tabs = null
+  }
+  try {
+    orcaFrontmost = await orcaIsFrontmost()
+  } catch {
+    orcaFrontmost = null
+  }
+  return foregroundFrom({ workspaceId, tabs, orcaFrontmost })
+}
+
+/** `session.tabs.listAll` via the same runtime the reveal script uses. A failure is unknown, not "no chat". */
+async function listedTabs(): Promise<TabRow[] | null> {
+  // `orca agent show` does not name the on-screen chat. This is the same runtime read the
+  // reveal script uses; a failure stays unknown, so the turn is still announced.
+  return readTabInventory()
+}
+
+async function readTabInventory(): Promise<TabRow[] | null> {
+  const { execFile } = await import('node:child_process')
+  const { resolveOrcaExecutable } = await import('./orcaCli')
+  const { appBundleFromCli } = await import('./openChat')
+  const path = await import('node:path')
+  const cli = resolveOrcaExecutable()
+  const app = cli ? appBundleFromCli(cli) : null
+  if (!app) return null
+  const electron = path.join(app, 'Contents', 'MacOS', 'Orca')
+  const script = decodeURIComponent(new URL('../scripts/reveal-chat.mjs', import.meta.url).pathname)
+  // A dedicated list is not a second protocol: ask the reveal script with `--tabs`.
+  const stdout = await new Promise<string>((resolve, reject) => {
+    execFile(
+      electron,
+      [script, '--tabs', app],
+      { timeout: 15_000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, maxBuffer: 2 * 1024 * 1024 },
+      (error, out) => {
+        if (error && !out) reject(error)
+        else resolve(String(out ?? ''))
+      }
+    )
+  })
+  const line = stdout.split('\n').map((part) => part.trim()).filter((part) => part.startsWith('{')).pop()
+  if (!line) return null
+  const parsed = JSON.parse(line) as { tabs?: TabRow[] }
+  return Array.isArray(parsed.tabs) ? parsed.tabs : null
+}
+
+async function orcaIsFrontmost(): Promise<boolean | null> {
+  const { execFile } = await import('node:child_process')
+  const stdout = await new Promise<string>((resolve, reject) => {
+    execFile(
+      '/usr/bin/osascript',
+      ['-e', 'tell application "System Events" to get bundle identifier of first process whose frontmost is true'],
+      { timeout: 4000 },
+      (error, out) => {
+        if (error) reject(error)
+        else resolve(String(out ?? ''))
+      }
+    )
+  })
+  const id = stdout.trim()
+  if (!id) return null
+  return id === 'com.stablyai.orca'
+}
+
+/**
+ * Bring the Orca window forward and focus the chat that just ended — that session id, not the
+ * chat currently on screen and not a Codex thread id.
+ */
+async function openEndedChat(item: WrapUpItem): Promise<{ ok: boolean; message: string }> {
+  const target = jumpTarget(item.sessionId)
+  if (!target) return { ok: false, message: '这张卡片没有 Orca 会话 id' }
+  if (openerOverride) {
+    const opened = await openerOverride(target)
+    if (opened.workspaceId) {
+      try {
+        await orca.host.call('workspace.open', { workspaceId: opened.workspaceId })
+      } catch {
+        // The override already decided; workspace.open is the official show-workspace step.
+      }
+    }
+    const current = state.items.find((entry) => jumpTarget(entry.sessionId) === target)
+    if (current && opened.workspaceId) current.workspaceId = opened.workspaceId
+    return { ok: opened.ok, message: opened.message }
+  }
+  if (inPluginTest()) return legacyReveal(item)
+
+  if (item.kind === 'terminal') return legacyReveal(item)
+
+  const opened = await revealChat(target)
+  if (opened.workspaceId) {
+    const current = state.items.find((entry) => jumpTarget(entry.sessionId) === target)
+    if (current) current.workspaceId = opened.workspaceId
+    try {
+      // Folder workspaces are not activatable from the CLI. This is the official host call:
+      // a folder uses setActiveFolderWorkspace, a git worktree uses worktree.activate.
+      await orca.host.call('workspace.open', { workspaceId: opened.workspaceId })
+    } catch (caught) {
+      return { ok: false, message: caught instanceof Error ? caught.message : '切换工作区失败' }
+    }
+    try {
+      const context = await orca.host.call('workspace.readContext')
+      if (context?.workspaceId && context.workspaceId !== opened.workspaceId) {
+        return { ok: false, message: '工作区没有切到刚结束的这一个会话' }
+      }
+    } catch {
+      if (!opened.ok) return opened
+    }
+    await serial(persist)
+    publish()
+  }
+  if (!opened.ok && item.workspaceId) {
+    // The runtime reveal failed. Still try the official workspace switch so the failure is the
+    // chat focus, not a silent no-op, and say why.
+    try {
+      await orca.host.call('workspace.open', { workspaceId: item.workspaceId })
+    } catch {
+      // The message below is the one the person sees.
+    }
+  }
+  return { ok: opened.ok, message: opened.message }
+}
+
+/** The pre-0.5 path: show the workspace and, for a terminal agent, focus its pane. */
+async function legacyReveal(item: WrapUpItem): Promise<{ ok: boolean; message: string }> {
+  let workspaceId = item.workspaceId
+  if (!workspaceId) {
+    await resolvePlaces(state)
+    workspaceId = state.items.find((entry) => entry.sessionId === item.sessionId)?.workspaceId ?? null
+  }
+  if (!workspaceId) return { ok: false, message: '还没找到它所在的工作区，刷新一次再试' }
+  try {
+    await orca.host.call('workspace.open', { workspaceId })
+  } catch (caught) {
+    return { ok: false, message: caught instanceof Error ? caught.message : '切换工作区失败' }
+  }
+  if (item.terminalId) {
+    try {
+      const focused = await orca.host.call('terminal.focus', { terminalId: item.terminalId })
+      if (item.kind === 'terminal' && focused.focused === false) {
+        return { ok: false, message: '终端没有聚焦：窗口没有切过去' }
+      }
+    } catch (caught) {
+      if (item.kind === 'terminal') {
+        return { ok: false, message: caught instanceof Error ? caught.message : '聚焦终端失败' }
+      }
+    }
+  }
+  const current = state.items.find((entry) => entry.sessionId === item.sessionId)
+  if (current) current.workspaceId = workspaceId
+  await serial(persist)
+  publish()
+  return { ok: true, message: item.kind === 'terminal' ? '已打开那个终端' : '已切到它所在的工作区' }
+}
+
+}
+
+
+function inPluginTest(): boolean {
+  return Boolean(process.env.ORCA_PLUGIN_TEST_ROOT || process.env.ORCA_CHECK__)
 }
 
 function looksLikeTestRun(): boolean {

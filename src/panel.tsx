@@ -162,8 +162,6 @@ function Card({ item }: { item: WrapUpItem }): ReturnType<typeof Box> {
   const title = item.title || '未命名会话'
   const body = full ?? item.replyFull ?? item.reply
   const cut = full === undefined && !item.replyFull && item.replyTruncated
-  const canReveal = Boolean(item.workspaceId || item.terminalId)
-
   return (
     <Box border radius="md" padding="sm" background="card" direction="column" gap="sm">
       <Row justify="between" align="center" gap="xs">
@@ -181,15 +179,13 @@ function Card({ item }: { item: WrapUpItem }): ReturnType<typeof Box> {
             ) : null}
           </Row>
         </Stack>
-        {canReveal ? (
-          <IconButton
-            icon="open-external"
-            label="去查看"
-            tooltip="切到这个会话所在的工作区，并聚焦它的终端"
-            disabled={isBusy}
-            onPress={() => void reveal(item)}
-          />
-        ) : null}
+        <IconButton
+          icon="open-external"
+          label="查看会话"
+          tooltip="把 Orca 拉到前台，并打开刚结束的这一个聊天"
+          disabled={isBusy}
+          onPress={() => void reveal(item)}
+        />
       </Row>
 
       <Box background="muted" radius="sm" padding="xs" maxHeight={420} scroll="y">
@@ -222,7 +218,7 @@ function Card({ item }: { item: WrapUpItem }): ReturnType<typeof Box> {
       )}
       <Row justify="between" align="center" gap="xs">
         <Text muted size="xs">
-          {item.kind === 'terminal' ? '点「去查看」跳到那个终端' : '续发排在当前回合之后'}
+          {item.kind === 'terminal' ? '点「查看会话」打开那个终端' : '点「查看会话」回到这一个聊天'}
         </Text>
         <Row gap="xs">
           <Button
@@ -243,15 +239,20 @@ function Card({ item }: { item: WrapUpItem }): ReturnType<typeof Box> {
               tone="accent"
               size="xs"
               icon="open-external"
-              disabled={isBusy || !canReveal}
+              disabled={isBusy}
               onPress={() => void reveal(item)}
             >
-              去查看
+              查看会话
             </Button>
           ) : (
-            <Button tone="accent" size="xs" icon="next" disabled={isBusy} onPress={() => void sendReply(item)}>
-              续发
-            </Button>
+            <>
+              <Button size="xs" icon="open-external" disabled={isBusy} onPress={() => void reveal(item)}>
+                查看会话
+              </Button>
+              <Button tone="accent" size="xs" icon="next" disabled={isBusy} onPress={() => void sendReply(item)}>
+                续发
+              </Button>
+            </>
           )}
         </Row>
       </Row>

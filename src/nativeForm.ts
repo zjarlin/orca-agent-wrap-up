@@ -17,7 +17,7 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 
 /** What the person did with the sheet. */
-export type NativeDecision = 'continue' | 'archive' | 'dismissed'
+export type NativeDecision = 'continue' | 'archive' | 'view' | 'dismissed'
 
 export type NativeFormResult = {
   decision: NativeDecision
@@ -78,7 +78,7 @@ export function parseDecision(stdout: string): NativeFormResult | null {
   if (!raw || typeof raw !== 'object') return null
   const value = raw as Record<string, unknown>
   const decision = value.decision
-  if (decision !== 'continue' && decision !== 'archive' && decision !== 'dismissed') return null
+  if (decision !== 'continue' && decision !== 'archive' && decision !== 'view' && decision !== 'dismissed') return null
   const text = typeof value.text === 'string' ? value.text : ''
   if (decision === 'continue' && text.trim() === '') return { decision: 'dismissed', text: '' }
   return { decision, text: decision === 'continue' ? text : '' }

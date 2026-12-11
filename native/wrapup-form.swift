@@ -83,6 +83,7 @@ func centerOnScreen(_ panel: NSWindow) {
 final class FormController: NSObject, NSWindowDelegate {
   let window: NSPanel
   let field: NSTextField
+  let viewButton: NSButton
   let archiveButton: NSButton
   let sendButton: NSButton
   let sessionId: String
@@ -162,23 +163,30 @@ final class FormController: NSObject, NSWindowDelegate {
     self.field = input
     content.addSubview(input)
 
-    let hintRow = NSTextField(labelWithString: allowContinue ? "Esc 关闭窗口，卡片留在列表里" : "这是终端会话，只能归档")
+    let hintRow = NSTextField(labelWithString: allowContinue ? "Esc 关闭窗口，卡片留在列表里" : "这是终端会话，可以查看或归档")
     hintRow.font = .systemFont(ofSize: 11)
     hintRow.textColor = .tertiaryLabelColor
-    hintRow.frame = NSRect(x: 20, y: 92, width: 380, height: 18)
+    hintRow.frame = NSRect(x: 20, y: 92, width: 300, height: 18)
     hintRow.autoresizingMask = [.maxXMargin, .minYMargin]
     content.addSubview(hintRow)
 
+    let view = NSButton(title: "查看会话", target: nil, action: nil)
+    self.viewButton = view
+    view.frame = NSRect(x: 328, y: 86, width: 118, height: 32)
+    view.bezelStyle = .rounded
+    view.autoresizingMask = [.minXMargin, .minYMargin]
+    content.addSubview(view)
+
     let archive = NSButton(title: "归档", target: nil, action: nil)
     self.archiveButton = archive
-    archive.frame = NSRect(x: 470, y: 86, width: 106, height: 32)
+    archive.frame = NSRect(x: 454, y: 86, width: 100, height: 32)
     archive.bezelStyle = .rounded
     archive.autoresizingMask = [.minXMargin, .minYMargin]
     content.addSubview(archive)
 
     let send = NSButton(title: "续发", target: nil, action: nil)
     self.sendButton = send
-    send.frame = NSRect(x: 594, y: 86, width: 106, height: 32)
+    send.frame = NSRect(x: 562, y: 86, width: 138, height: 32)
     send.bezelStyle = .rounded
     send.keyEquivalent = "\r"
     send.keyEquivalentModifierMask = [.command]
@@ -189,6 +197,8 @@ final class FormController: NSObject, NSWindowDelegate {
     super.init()
 
     panel.delegate = self
+    view.target = self
+    view.action = #selector(viewPressed)
     archive.target = self
     archive.action = #selector(archivePressed)
     send.target = self
@@ -221,6 +231,27 @@ final class FormController: NSObject, NSWindowDelegate {
   func pressed(_ view: NSView) -> Bool {
     let key = NSApp.currentEvent.map { $0.type == .keyDown } ?? false
     return releaseAnswers(press: pressAt, control: view.convert(view.bounds, to: nil), isKeyEquivalent: key)
+  }
+
+  /// The click is the user gesture that can raise Orca. Do it here, before the process exits.
+  func raiseOrca() {
+    NSRunningApplication.runningApplications(withBundleIdentifier: "com.stablyai.orca")
+      .first?
+      .activate(options: [.activateAllWindows])
+  }
+
+  @objc func viewPressed() {
+    trace("TRACE view pressed by \(describe(NSApp.currentEvent))")
+    if stale() {
+      trace("TRACE ignored a click that predates the sheet")
+      return
+    }
+    if !pressed(viewButton) {
+      trace("TRACE ignored a release whose press was not on 查看会话")
+      return
+    }
+    raiseOrca()
+    finish(decision: "view", text: "")
   }
 
   @objc func archivePressed() {
@@ -281,9 +312,14 @@ if CommandLine.arguments.dropFirst().first == "--selftest" {
   func check(_ ok: Bool, _ what: String) {
     if !ok { failures.append(what) }
   }
-  let button = NSRect(x: 470, y: 86, width: 106, height: 32)
+  let button = NSRect(x: 454, y: 86, width: 100, height: 32)
+  let view = NSRect(x: 328, y: 86, width: 118, height: 32)
   check(!releaseAnswers(press: nil, control: button, isKeyEquivalent: false),
         "a bare mouse-up from another app answered 归档")
+  check(!releaseAnswers(press: NSPoint(x: 380, y: 100), control: button, isKeyEquivalent: false),
+        "a press on 查看会话 answered 归档")
+  check(releaseAnswers(press: NSPoint(x: 380, y: 100), control: view, isKeyEquivalent: false),
+        "a real click on 查看会话 was ignored")
   check(!releaseAnswers(press: NSPoint(x: 40, y: 300), control: button, isKeyEquivalent: false),
         "a release answered 归档 although the press was elsewhere in the sheet")
   check(!releaseAnswers(press: NSPoint(x: 500, y: 300), control: button, isKeyEquivalent: false),

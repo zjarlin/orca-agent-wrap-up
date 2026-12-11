@@ -7,6 +7,8 @@ const SESSION = 'aaaaaaaa-1111-2222-3333-444444444444'
 beforeEach(() => {
   worker.__setAdapter(null)
   worker.__setForm(null)
+  worker.__setForeground(null)
+  worker.__setOpener(null)
 })
 
 /**
@@ -408,4 +410,57 @@ test('with the default settings, a turn that ends after the first read still pop
   snapshot = await orca.request('wrapup.list', {})
   assert.equal(snapshot.items.length, 1, 'the new turn gets a card')
   assert.equal(snapshot.items[0].sessionId, SESSION)
+})
+
+test('the same foreground chat is not notified', async () => {
+  const cli = fakeCli([done()])
+  worker.__setAdapter(cli.adapter)
+  worker.__setForeground({ chatId: SESSION, orcaFrontmost: true })
+  const mock = host()
+  const orca = await mountWorker(worker, { host: mock })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  const snapshot = await orca.request('wrapup.list', { refresh: true })
+  assert.equal(snapshot.items.length, 1, 'the card is still queued')
+  assert.equal(mock.callsOf('notifications.show').length, 0, 'no desktop notification, so no sound')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+  worker.__setForeground(null)
+})
+
+test('a different foreground chat is notified, and 查看会话 opens the one that ended', async () => {
+  const cli = fakeCli([done()])
+  worker.__setAdapter(cli.adapter)
+  worker.__setForeground({ chatId: 'bbbbbbbb-1111-2222-3333-444444444444', orcaFrontmost: true })
+  const mock = host()
+  const orca = await mountWorker(worker, { host: mock })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  await orca.request('wrapup.list', { refresh: true })
+  assert.equal(mock.callsOf('notifications.show').length, 1)
+
+  const opened: string[] = []
+  worker.__setOpener(async (sessionId) => {
+    opened.push(sessionId)
+    return { ok: true, sessionId, workspaceId: 'folder:1', message: '已打开刚结束的会话' }
+  })
+  const answer = await orca.request('wrapup.reveal', { sessionId: SESSION })
+  assert.equal(answer.ok, true)
+  assert.deepEqual(opened, [SESSION], 'the jump target is the ended chat, not the one on screen')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+  worker.__setForeground(null)
+  worker.__setOpener(null)
+})
+
+test('an unknown foreground chat is notified', async () => {
+  const cli = fakeCli([done()])
+  worker.__setAdapter(cli.adapter)
+  worker.__setForeground({ chatId: null, orcaFrontmost: null })
+  const mock = host()
+  const orca = await mountWorker(worker, { host: mock })
+  await orca.request('wrapup.saveSettings', { ignoreExisting: false })
+  await orca.request('wrapup.list', { refresh: true })
+  assert.equal(mock.callsOf('notifications.show').length, 1, 'missing foreground must not be treated as already seen')
+  await orca.deactivate()
+  worker.__setAdapter(null)
+  worker.__setForeground(null)
 })
